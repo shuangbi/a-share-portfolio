@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getBoardInfo, normalizeSymbol, STOCK_MAP } = require('./aShareCatalog');
-const { readDatasourceConfig, fetchJsonWithTimeout } = require('./dataSourceBridge');
+const { readDatasourceConfig, fetchJsonWithTimeout, validateServiceUrl, getTdxAuthHeaders } = require('./dataSourceBridge');
 const { SHENWAN_L2_SECTORS } = require('./shenwanCatalog');
 
 const SHENWAN_MAPPING_FILE = path.join(__dirname, 'data', 'shenwan-mapping.json');
@@ -283,27 +283,33 @@ async function fetchSectorHeatmap(minCapYi = 0) {
   }
 
   if (cfg.preferPythonServices && cfg.tdxSectorUrl) {
-    try {
-      const tdx = await fetchJsonWithTimeout(`${cfg.tdxSectorUrl}/api/sector_data`, {}, 2500);
-      if (Array.isArray(tdx.sectors) && tdx.sectors.length > 0) {
-        const sectors = tdx.sectors.map((s, idx) => ({
-          code: `TDX${idx}`,
-          name: s.name,
-          changePct: Number((Number(s.value) || 0).toFixed(2)),
-          marketCapYi: null,
-          turnoverPct: null,
-          leaderName: '',
-          leaderPct: null
-        }));
-        return {
-          source: 'python_tdx',
-          updatedAt: new Date().toISOString(),
-          totalCount: sectors.length,
-          sectors: sectors.slice(0, 36)
-        };
+    const tdxCheck = validateServiceUrl(cfg.tdxSectorUrl, 'tdxSectorUrl');
+    if (tdxCheck.ok && tdxCheck.url) {
+      try {
+        const tdx = await fetchJsonWithTimeout(`${tdxCheck.url}/api/sector_data`, {
+          headers: getTdxAuthHeaders(),
+          redirect: 'error'
+        }, 2500);
+        if (Array.isArray(tdx.sectors) && tdx.sectors.length > 0) {
+          const sectors = tdx.sectors.map((s, idx) => ({
+            code: `TDX${idx}`,
+            name: s.name,
+            changePct: Number((Number(s.value) || 0).toFixed(2)),
+            marketCapYi: null,
+            turnoverPct: null,
+            leaderName: '',
+            leaderPct: null
+          }));
+          return {
+            source: 'python_tdx',
+            updatedAt: new Date().toISOString(),
+            totalCount: sectors.length,
+            sectors: sectors.slice(0, 36)
+          };
+        }
+      } catch {
+        // Fallback to Eastmoney direct
       }
-    } catch {
-      // Fallback to Eastmoney direct
     }
   }
 
@@ -403,27 +409,33 @@ async function fetchSectorHeatmap(minCapYi = 0) {
   }
 
   if (cfg.tdxSectorUrl) {
-    try {
-      const tdx = await fetchJsonWithTimeout(`${cfg.tdxSectorUrl}/api/sector_data`, {}, 2500);
-      if (Array.isArray(tdx.sectors) && tdx.sectors.length > 0) {
-        const sectors = tdx.sectors.slice(0, 32).map((s, idx) => ({
-          code: `TDX${idx}`,
-          name: s.name,
-          changePct: Number((Number(s.value) || 0).toFixed(2)),
-          marketCapYi: null,
-          turnoverPct: null,
-          leaderName: '',
-          leaderPct: null
-        }));
-        return {
-          source: 'python_tdx',
-          updatedAt: new Date().toISOString(),
-          totalCount: sectors.length,
-          sectors
-        };
+    const tdxCheck = validateServiceUrl(cfg.tdxSectorUrl, 'tdxSectorUrl');
+    if (tdxCheck.ok && tdxCheck.url) {
+      try {
+        const tdx = await fetchJsonWithTimeout(`${tdxCheck.url}/api/sector_data`, {
+          headers: getTdxAuthHeaders(),
+          redirect: 'error'
+        }, 2500);
+        if (Array.isArray(tdx.sectors) && tdx.sectors.length > 0) {
+          const sectors = tdx.sectors.slice(0, 32).map((s, idx) => ({
+            code: `TDX${idx}`,
+            name: s.name,
+            changePct: Number((Number(s.value) || 0).toFixed(2)),
+            marketCapYi: null,
+            turnoverPct: null,
+            leaderName: '',
+            leaderPct: null
+          }));
+          return {
+            source: 'python_tdx',
+            updatedAt: new Date().toISOString(),
+            totalCount: sectors.length,
+            sectors
+          };
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
 
@@ -668,31 +680,37 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
   }
 
   if (cfg.tdxSectorUrl && sectorName) {
-    try {
-      const tdx = await fetchJsonWithTimeout(
-        `${cfg.tdxSectorUrl}/api/sector_stocks/${encodeURIComponent(sectorName)}`,
-        {},
-        3000
-      );
-      if (Array.isArray(tdx.stocks)) {
-        const stocks = tdx.stocks.map(s => {
-          const sym = normalizeSymbol(s.code) || `sh${s.code}`;
-          return {
-            symbol: sym,
-            code: s.code,
-            name: s.name,
-            board: getBoardInfo(sym).board,
-            price: Number(s.latest_price || 0),
-            changePct: Number(s.change_pct || 0),
-            turnoverPct: Number(s.turnover_pct || 0),
-            floatCapYi: s.float_market_cap_100m ?? null,
-            amountYi: 0
-          };
-        });
-        return { code: cleanCode, name: sectorName, source: 'python_tdx', stocks };
+    const tdxCheck = validateServiceUrl(cfg.tdxSectorUrl, 'tdxSectorUrl');
+    if (tdxCheck.ok && tdxCheck.url) {
+      try {
+        const tdx = await fetchJsonWithTimeout(
+          `${tdxCheck.url}/api/sector_stocks/${encodeURIComponent(sectorName)}`,
+          {
+            headers: getTdxAuthHeaders(),
+            redirect: 'error'
+          },
+          3000
+        );
+        if (Array.isArray(tdx.stocks)) {
+          const stocks = tdx.stocks.map(s => {
+            const sym = normalizeSymbol(s.code) || `sh${s.code}`;
+            return {
+              symbol: sym,
+              code: s.code,
+              name: s.name,
+              board: getBoardInfo(sym).board,
+              price: Number(s.latest_price || 0),
+              changePct: Number(s.change_pct || 0),
+              turnoverPct: Number(s.turnover_pct || 0),
+              floatCapYi: s.float_market_cap_100m ?? null,
+              amountYi: 0
+            };
+          });
+          return { code: cleanCode, name: sectorName, source: 'python_tdx', stocks };
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
 

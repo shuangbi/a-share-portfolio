@@ -1,18 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2026-12-31T20:33:00+08:00",
+  "updated_at": "2026-12-31T20:42:40+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已修复复审问题：宏观监控误报漏报（待 Muse 复测）",
-      "bubble": "已完成 spike 年龄下限/冷却补报/AkShare 退避及回归测试",
-      "progress_note": "已合入 macroMonitor.js 复审补丁（10-15m spike 参考点下限、prevClose 缺失不回退现价、daily 冷却吞掉后补报、AkShare 120s 缓存+指数退避+并发去重、穿越状态原子落盘、source 可读文案），并通过 node --check 与全套 mock 回归测试，等待 Muse 复测合入",
+      "status": "待 Muse 复审：B01 全方法跨站校验与 B03 token 回退已修复",
+      "bubble": "已按 Muse review 修复 B01（含 GET 跨站/DNS rebinding 拦截）与 B03 兼容（getTdxAuthHeaders 回退 API_AUTH_TOKEN），未运行 shell 命令，待复测",
+      "progress_note": "本次按 Muse Request changes 修复两处：1）server.js enforceApiAuth：回环来源且无有效 API_AUTH_TOKEN 时，对所有 HTTP 方法（含 GET）执行 isCrossSiteLoopbackRequest 跨站校验（拒绝非回环 Host、非回环/null Origin、Sec-Fetch-Site: cross-site，返回 403），保留有效 token 请求、正常本机同源请求与无 Origin 且 Host 回环的本机 curl/脚本放行；2）dataSourceBridge.js getTdxAuthHeaders：优先取 SECTOR_API_TOKEN（trim），为空时回退 API_AUTH_TOKEN（trim），与 python/sector_tdx_service.py 对齐。未改动其他 B02/B03 逻辑，未运行 shell 命令，未 commit/push，待 Muse 复审与验证。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "general-localhost-auth-guard",
+      "title": "安全加固：B01 全方法跨站校验与 B03 TDX token 回退修复（待 Muse 复审）",
+      "status": "doing",
+      "assignee": "muse",
+      "workstream": "general"
+    },
     {
       "id": "monitoring-macro-alert-integrity",
       "title": "宏观监控误报漏报修复（B05/B06/I27/I28/I29，待 Muse 复测）",

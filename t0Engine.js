@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol, getBoardInfo } = require('./aShareCatalog');
-const { readDatasourceConfig, fetchJsonWithTimeout } = require('./dataSourceBridge');
+const { readDatasourceConfig, fetchJsonWithTimeout, validateServiceUrl, getTdxAuthHeaders } = require('./dataSourceBridge');
 const { computeRsiWilder } = require('./strategyEngine');
 
 const DATA_DIR = path.join(__dirname, 'data');
@@ -155,19 +155,25 @@ async function loadT0IntradaySession(symbol, targetDate, fetchKlineBars) {
 
   // Try Python TDX historical minute endpoint if configured/available
   if (cfg.tdxSectorUrl) {
-    try {
-      const tdx = await fetchJsonWithTimeout(
-        `${cfg.tdxSectorUrl}/api/history_minute/${code}?date=${targetDate}`,
-        {},
-        3000
-      );
-      if (Array.isArray(tdx.points) && tdx.points.length >= 60) {
-        const payload = { points: tdx.points, tradeDate: targetDate, prevClose: null, source: 'python_tdx' };
-        fs.writeFileSync(cacheFile, JSON.stringify(payload), 'utf8');
-        return payload;
+    const tdxCheck = validateServiceUrl(cfg.tdxSectorUrl, 'tdxSectorUrl');
+    if (tdxCheck.ok && tdxCheck.url) {
+      try {
+        const tdx = await fetchJsonWithTimeout(
+          `${tdxCheck.url}/api/history_minute/${code}?date=${targetDate}`,
+          {
+            headers: getTdxAuthHeaders(),
+            redirect: 'error'
+          },
+          3000
+        );
+        if (Array.isArray(tdx.points) && tdx.points.length >= 60) {
+          const payload = { points: tdx.points, tradeDate: targetDate, prevClose: null, source: 'python_tdx' };
+          fs.writeFileSync(cacheFile, JSON.stringify(payload), 'utf8');
+          return payload;
+        }
+      } catch {
+        // continue
       }
-    } catch {
-      // continue
     }
   }
 
