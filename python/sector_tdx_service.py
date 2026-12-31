@@ -4,6 +4,8 @@ Run only if you want TDX socket quotes & historical 1-min data as an optional
 upstream for a-share-portfolio. Pure Node.js direct mode works without running this.
 """
 
+import hmac
+import ipaddress
 import os
 import time
 import difflib
@@ -22,8 +24,109 @@ TDX_SERVERS = [
     ("60.12.136.250", 7709),
 ]
 
+DEFAULT_LOCAL_PORTS = {3000, 3456, 4173, 5000, 5002, 5173, 8000, 8080}
+
+
+def _get_bind_host():
+    return (os.environ.get("SECTOR_HEATMAP_HOST") or os.environ.get("HOST") or "127.0.0.1").strip() or "127.0.0.1"
+
+
+def _get_bind_port():
+    try:
+        return int(os.environ.get("SECTOR_HEATMAP_PORT", "5002"))
+    except ValueError:
+        return 5002
+
+
+def _get_api_token():
+    return (os.environ.get("SECTOR_API_TOKEN") or os.environ.get("API_AUTH_TOKEN") or "").strip()
+
+
+def _get_allowed_origins(extra_port=None):
+    raw_override = (os.environ.get("SECTOR_CORS_ORIGINS") or "").strip()
+    if raw_override:
+        return [item.strip().rstrip("/") for item in raw_override.split(",") if item.strip()]
+    ports = set(DEFAULT_LOCAL_PORTS)
+    if extra_port:
+        ports.add(int(extra_port))
+    node_port = (os.environ.get("PORT") or "").strip()
+    if node_port.isdigit():
+        ports.add(int(node_port))
+    origins = []
+    for scheme in ("http", "https"):
+        for host in ("127.0.0.1", "localhost", "[::1]"):
+            for p in sorted(ports):
+                origins.append(f"{scheme}://{host}:{p}")
+    return origins
+
+
+def _is_loopback_ip(addr):
+    if not addr:
+        return False
+    try:
+        ip = ipaddress.ip_address(str(addr).strip())
+        if ip.is_loopback:
+            return True
+        mapped = getattr(ip, "ipv4_mapped", None)
+        return mapped is not None and mapped.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_host(host):
+    cleaned = str(host or "").strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if cleaned == "localhost":
+        return True
+    return _is_loopback_ip(cleaned)
+
+
+def _extract_request_token():
+    auth = (request.headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (request.headers.get("X-API-Token") or "").strip()
+
+
+_PORT = _get_bind_port()
+_ALLOWED_ORIGINS = _get_allowed_origins(_PORT)
+
 app = Flask(__name__)
-CORS(app)
+CORS(
+    app,
+    resources={
+        r"/api/*": {
+            "origins": _ALLOWED_ORIGINS,
+            "methods": ["GET", "OPTIONS"],
+            "allow_headers": ["Authorization", "X-API-Token", "Content-Type"],
+        }
+    },
+)
+
+
+@app.before_request
+def _enforce_access_guard():
+    if not request.path.startswith("/api/"):
+        return None
+    if request.method == "OPTIONS":
+        return None
+
+    expected_token = _get_api_token()
+    if expected_token:
+        provided = _extract_request_token()
+        if not provided or not hmac.compare_digest(provided, expected_token):
+            return jsonify({"error": "Unauthorized: valid API token required"}), 401
+        return None
+
+    if not _is_loopback_ip(request.remote_addr):
+        return jsonify({"error": "Forbidden: SECTOR_API_TOKEN must be configured for non-loopback access"}), 403
+
+    origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+    if origin and origin not in _get_allowed_origins(_PORT):
+        return jsonify({"error": "Forbidden: origin not allowed"}), 403
+
+    return None
 
 _INDUSTRY_CACHE = []
 _SECTOR_STOCK_CACHE = {}
@@ -213,5 +316,18 @@ def get_history_minute(code_id):
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("SECTOR_HEATMAP_PORT", "5002"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    host = _get_bind_host()
+    port = _get_bind_port()
+    _PORT = port
+    display_host = f"[{host}]" if ":" in host else host
+    print(f"TDX Sector Service listening on http://{display_host}:{port}")
+    if not _is_loopback_host(host) and not _get_api_token():
+        print(
+            f"[SECURITY WARNING] Bound to non-loopback host ({host}) without SECTOR_API_TOKEN; "
+            "non-loopback /api/* requests will be rejected (403)."
+        )
+    elif _get_api_token():
+        print("[AUTH] Token authentication enabled for /api/* requests.")
+    else:
+        print("[AUTH] Loopback-only mode active (set SECTOR_API_TOKEN for token authentication).")
+    app.run(host=host, port=port, debug=False)

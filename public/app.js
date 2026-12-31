@@ -8,6 +8,72 @@ import { initLimitUpView } from './limitUpView.js';
 import { getLang, setLang, applyI18n } from './i18n.js';
 import { renderIntradayChartPro, renderKlineChartPro } from './chartPro.js';
 
+// Attach API_AUTH_TOKEN automatically to same-origin /api/* calls when configured
+(function installApiTokenFetchWrapper() {
+  const nativeFetch = window.fetch.bind(window);
+  let promptPromise = null;
+
+  function readStoredApiToken() {
+    try {
+      return (sessionStorage.getItem('ashare_api_token') || localStorage.getItem('ashare_api_token') || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function storeApiToken(token) {
+    try {
+      if (token) sessionStorage.setItem('ashare_api_token', token);
+      else sessionStorage.removeItem('ashare_api_token');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function isSameOriginApi(input) {
+    try {
+      const raw = typeof input === 'string' ? input : (input instanceof URL ? input.href : input?.url);
+      if (!raw) return false;
+      const u = new URL(raw, window.location.origin);
+      return u.origin === window.location.origin && u.pathname.startsWith('/api/');
+    } catch {
+      return false;
+    }
+  }
+
+  function withTokenHeaders(input, init, token) {
+    const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+    if (token && !headers.has('X-API-Token') && !headers.has('Authorization')) {
+      headers.set('X-API-Token', token);
+    }
+    return { ...init, headers };
+  }
+
+  async function requestApiToken() {
+    if (!promptPromise) {
+      promptPromise = Promise.resolve().then(() => {
+        const entered = window.prompt('后端已启用 API_AUTH_TOKEN 鉴权，请输入访问令牌（仅保存在当前标签页 sessionStorage）：', '');
+        const clean = String(entered || '').trim();
+        if (clean) storeApiToken(clean);
+        return clean;
+      }).finally(() => {
+        promptPromise = null;
+      });
+    }
+    return promptPromise;
+  }
+
+  window.fetch = async (input, init = undefined) => {
+    if (!isSameOriginApi(input)) return nativeFetch(input, init);
+    const token = readStoredApiToken();
+    const res = await nativeFetch(input, token ? withTokenHeaders(input, init, token) : init);
+    if (res.status !== 401) return res;
+    const retryToken = await requestApiToken();
+    if (!retryToken) return res;
+    return nativeFetch(input, withTokenHeaders(input, init, retryToken));
+  };
+})();
+
 const INDICES = ['sh000001', 'sz399001', 'sz399006', 'sh000688'];
 const DONUT_COLORS = ['#3b82f6', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
 
@@ -3103,11 +3169,16 @@ function bindEvents() {
     const tokenVal = document.getElementById('ds-tushare-token').value.trim();
     if (tokenVal) payload.tushareToken = tokenVal;
 
-    await fetch('/api/datasource/config', {
+    const res = await fetch('/api/datasource/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast('保存失败', data.error || `HTTP ${res.status}`, true);
+      return;
+    }
     closeModal('datasource-modal');
     showToast('数据源已保存', '优先级与数据源配置已更新');
     fetchQuotes();

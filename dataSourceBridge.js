@@ -7,6 +7,98 @@ const CONFIG_FILE = path.join(DATA_DIR, 'datasource.json');
 const VALID_PROVIDERS = ['tencent', 'sina', 'eastmoney'];
 const RECOMMENDED_QUOTE_ORDER = ['tencent', 'sina', 'eastmoney'];
 const RECOMMENDED_KLINE_ORDER = ['tencent', 'sina', 'eastmoney'];
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+const BLOCKED_SERVICE_PORTS = new Set([
+  1433, 1521, 3306, 3389, 5432, 6379, 11211, 27017
+]);
+
+function isPrivateDatasourceAllowed() {
+  const raw = String(process.env.ALLOW_PRIVATE_DATASOURCE_URLS || '').trim().toLowerCase();
+  return raw === '1' || raw === 'true';
+}
+
+function getTdxAuthHeaders() {
+  const token = String(process.env.SECTOR_API_TOKEN || '').trim()
+    || String(process.env.API_AUTH_TOKEN || '').trim();
+  return token ? { 'X-API-Token': token } : {};
+}
+
+function normalizeHostname(hostname) {
+  const h = String(hostname || '').trim().toLowerCase();
+  return h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h;
+}
+
+function parseIpv4Octets(host) {
+  const m = String(host || '').match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  if (octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return octets;
+}
+
+function isPrivateIpv4(octets) {
+  if (!octets) return false;
+  const [a, b] = octets;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function isPrivateIpv6Ula(host) {
+  const h = String(host || '').toLowerCase();
+  return h.includes(':') && !h.includes('.') && /^f[cd][0-9a-f]{0,2}:/i.test(h);
+}
+
+function validateServiceUrl(rawUrl, fieldName = 'serviceUrl') {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return { ok: true, url: '' };
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: `${fieldName} 不是合法的 URL` };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: `${fieldName} 仅允许 http:// 或 https:// 协议` };
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    return { ok: false, reason: `${fieldName} 禁止包含用户名或密码凭据` };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, reason: `${fieldName} 禁止包含查询参数或锚点` };
+  }
+
+  if (parsed.port !== '') {
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, reason: `${fieldName} 端口号无效 (${parsed.port})` };
+    }
+    const isStandardHttpPort = port === 80 || port === 443;
+    if ((!isStandardHttpPort && port < 1024) || BLOCKED_SERVICE_PORTS.has(port)) {
+      return { ok: false, reason: `${fieldName} 禁止使用异常或非 HTTP 服务端口 (${port})` };
+    }
+  }
+
+  const host = normalizeHostname(parsed.hostname);
+  const isLoopback = LOOPBACK_HOSTS.has(host);
+  const allowPrivate = isPrivateDatasourceAllowed();
+  const isPrivate = allowPrivate && (isPrivateIpv4(parseIpv4Octets(host)) || isPrivateIpv6Ula(host));
+
+  if (!isLoopback && !isPrivate) {
+    return {
+      ok: false,
+      reason: allowPrivate
+        ? `${fieldName} 仅允许回环地址 (127.0.0.1/localhost/::1) 或 RFC1918/ULA 私网地址`
+        : `${fieldName} 默认仅允许回环地址 (127.0.0.1/localhost/::1)，如需私网请显式设置 ALLOW_PRIVATE_DATASOURCE_URLS=1`
+    };
+  }
+
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return { ok: true, url: `${parsed.origin}${cleanPath}` };
+}
 
 function normalizeProviderOrder(input, fallback) {
   const rawList = Array.isArray(input)
@@ -71,6 +163,20 @@ function readDatasourceConfig() {
 function writeDatasourceConfig(patch) {
   ensureDir();
   const current = readDatasourceConfig();
+  let nextAktoolsUrl = current.aktoolsUrl;
+  let nextTdxSectorUrl = current.tdxSectorUrl;
+
+  if (patch.aktoolsUrl !== undefined) {
+    const check = validateServiceUrl(patch.aktoolsUrl, 'aktoolsUrl');
+    if (!check.ok) throw new Error(check.reason);
+    nextAktoolsUrl = check.url;
+  }
+  if (patch.tdxSectorUrl !== undefined) {
+    const check = validateServiceUrl(patch.tdxSectorUrl, 'tdxSectorUrl');
+    if (!check.ok) throw new Error(check.reason);
+    nextTdxSectorUrl = check.url;
+  }
+
   const next = {
     preferPythonServices: patch.preferPythonServices !== undefined
       ? Boolean(patch.preferPythonServices)
@@ -81,8 +187,8 @@ function writeDatasourceConfig(patch) {
     klineProviderOrder: patch.klineProviderOrder !== undefined
       ? normalizeProviderOrder(patch.klineProviderOrder, RECOMMENDED_KLINE_ORDER)
       : current.klineProviderOrder,
-    aktoolsUrl: String(patch.aktoolsUrl ?? current.aktoolsUrl).trim().replace(/\/$/, ''),
-    tdxSectorUrl: String(patch.tdxSectorUrl ?? current.tdxSectorUrl).trim().replace(/\/$/, ''),
+    aktoolsUrl: nextAktoolsUrl,
+    tdxSectorUrl: nextTdxSectorUrl,
     tushareToken: patch.tushareToken !== undefined
       ? String(patch.tushareToken).trim()
       : current.tushareToken
@@ -107,13 +213,15 @@ function sanitizeConfigForClient(cfg) {
   };
 }
 
-async function pingHttp(url, timeoutMs = 1800, headers = {}) {
+async function pingHttp(url, timeoutMs = 1800, headers = {}, options = {}) {
   if (!url) return { ok: false, reason: '未配置' };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const started = Date.now();
   try {
-    const res = await fetch(url, { signal: ctrl.signal, headers });
+    const fetchOpts = { signal: ctrl.signal, headers };
+    if (options.redirect) fetchOpts.redirect = options.redirect;
+    const res = await fetch(url, fetchOpts);
     return { ok: res.ok, status: res.status, latencyMs: Date.now() - started };
   } catch (err) {
     return { ok: false, reason: err.name === 'AbortError' ? '超时' : err.message };
@@ -122,14 +230,24 @@ async function pingHttp(url, timeoutMs = 1800, headers = {}) {
   }
 }
 
+async function pingValidatedService(rawUrl, fieldName, suffix, timeoutMs = 1800, headers = {}) {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return { ok: false, reason: '未配置' };
+  const check = validateServiceUrl(trimmed, fieldName);
+  if (!check.ok) {
+    return { ok: false, blocked: true, reason: check.reason };
+  }
+  return pingHttp(`${check.url}${suffix}`, timeoutMs, headers, { redirect: 'error' });
+}
+
 async function checkDatasourceHealth() {
   const cfg = readDatasourceConfig();
   const [tencent, sina, eastmoney, tdx, aktools] = await Promise.all([
     pingHttp('https://qt.gtimg.cn/q=sh000001', 2500, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' }),
     pingHttp('https://hq.sinajs.cn/list=sh000001', 2500, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.sina.com.cn/' }),
     pingHttp('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=1.000001&fields=f2', 2500, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://quote.eastmoney.com/' }),
-    pingHttp(cfg.tdxSectorUrl ? `${cfg.tdxSectorUrl}/api/sector_data` : '', 1800),
-    pingHttp(cfg.aktoolsUrl ? `${cfg.aktoolsUrl}/version` : '', 1800)
+    pingValidatedService(cfg.tdxSectorUrl, 'tdxSectorUrl', '/api/sector_data', 1800, getTdxAuthHeaders()),
+    pingValidatedService(cfg.aktoolsUrl, 'aktoolsUrl', '/version', 1800)
   ]);
 
   return {
@@ -184,6 +302,8 @@ module.exports = {
   readDatasourceConfig,
   writeDatasourceConfig,
   sanitizeConfigForClient,
+  validateServiceUrl,
+  getTdxAuthHeaders,
   checkDatasourceHealth,
   fetchJsonWithTimeout,
   queryTushare

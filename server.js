@@ -1,4 +1,5 @@
 const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
@@ -92,8 +93,122 @@ const {
   clearT0Records
 } = require('./t0Engine');
 
+const HOST = (process.env.HOST || '127.0.0.1').trim() || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 3456;
+const API_AUTH_TOKEN = String(process.env.API_AUTH_TOKEN || '').trim();
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const WRITE_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
+
+function normalizeHostToken(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return s.startsWith('[') && s.endsWith(']') ? s.slice(1, -1) : s;
+}
+
+function isValidLoopbackIpv4(ip) {
+  const m = String(ip || '').match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  return Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255;
+}
+
+function isLoopbackHostname(hostname) {
+  const h = normalizeHostToken(hostname);
+  return h === 'localhost' || h === '::1' || isValidLoopbackIpv4(h);
+}
+
+function isLoopbackAddress(remoteAddress) {
+  const addr = String(remoteAddress || '').trim().toLowerCase();
+  if (!addr) return false;
+  if (addr === '::1' || isValidLoopbackIpv4(addr)) return true;
+  if (addr.startsWith('::ffff:')) {
+    return isValidLoopbackIpv4(addr.slice(7));
+  }
+  return false;
+}
+
+function parseHeaderHostname(rawHostHeader) {
+  const raw = String(rawHostHeader || '').trim();
+  if (!raw) return '';
+  try {
+    return normalizeHostToken(new URL(`http://${raw}`).hostname);
+  } catch {
+    return '';
+  }
+}
+
+function isCrossSiteLoopbackRequest(req) {
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (fetchSite === 'cross-site') return true;
+
+  const hostHeader = req.headers['host'];
+  if (hostHeader) {
+    const hostName = parseHeaderHostname(hostHeader);
+    if (!hostName || !isLoopbackHostname(hostName)) return true;
+  }
+
+  const origin = String(req.headers['origin'] || '').trim();
+  if (origin) {
+    if (origin.toLowerCase() === 'null') return true;
+    try {
+      const originHost = normalizeHostToken(new URL(origin).hostname);
+      if (!isLoopbackHostname(originHost)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractAuthToken(req) {
+  const auth = String(req.headers['authorization'] || '').trim();
+  const bearerMatch = auth.match(/^Bearer\s+(.+)$/i);
+  if (bearerMatch) return bearerMatch[1].trim();
+  const xApiToken = req.headers['x-api-token'];
+  if (typeof xApiToken === 'string' && xApiToken.trim()) return xApiToken.trim();
+  const xAuthToken = req.headers['x-auth-token'];
+  if (typeof xAuthToken === 'string' && xAuthToken.trim()) return xAuthToken.trim();
+  return '';
+}
+
+function tokensEqual(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function enforceApiAuth(req, res) {
+  const isWrite = WRITE_METHODS.has(req.method);
+  const remoteIsLoopback = isLoopbackAddress(req.socket?.remoteAddress);
+  const providedToken = extractAuthToken(req);
+  const hasValidToken = Boolean(API_AUTH_TOKEN) && tokensEqual(providedToken, API_AUTH_TOKEN);
+
+  if (API_AUTH_TOKEN) {
+    if (isWrite || !remoteIsLoopback) {
+      if (!hasValidToken) {
+        sendJson(
+          res,
+          401,
+          { error: 'Unauthorized: valid API_AUTH_TOKEN required' },
+          { 'WWW-Authenticate': 'Bearer' }
+        );
+        return false;
+      }
+      return true;
+    }
+  } else if (!remoteIsLoopback) {
+    sendJson(res, 403, { error: 'Forbidden: API_AUTH_TOKEN must be configured for non-loopback access' });
+    return false;
+  }
+
+  if (!hasValidToken && isCrossSiteLoopbackRequest(req)) {
+    sendJson(res, 403, { error: 'Forbidden: cross-origin loopback request rejected without valid API_AUTH_TOKEN' });
+    return false;
+  }
+
+  return true;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -877,10 +992,11 @@ async function fetchIntradayWithVwap(symbol, period = '1m') {
   };
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
   });
   res.end(JSON.stringify(payload));
 }
@@ -906,6 +1022,7 @@ function readBody(req) {
 }
 
 async function handleApi(req, res, parsedUrl) {
+  if (!enforceApiAuth(req, res)) return;
   const pathname = parsedUrl.pathname;
 
 let cachedAllAMedian = { data: null, fetchedAt: 0 };
@@ -2064,8 +2181,19 @@ const server = http.createServer(async (req, res) => {
   return serveStatic(req, res, parsedUrl);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`A-Share Portfolio & Price Monitor running at http://localhost:${PORT}`);
+server.listen(PORT, HOST, () => {
+  const addr = server.address();
+  const bindHost = typeof addr === 'object' && addr ? addr.address : HOST;
+  const bindPort = typeof addr === 'object' && addr ? addr.port : PORT;
+  const displayHost = String(bindHost).includes(':') ? `[${bindHost}]` : bindHost;
+  console.log(`A-Share Portfolio & Price Monitor listening on http://${displayHost}:${bindPort}`);
+  if (!isLoopbackHostname(bindHost) && !API_AUTH_TOKEN) {
+    console.warn(`[SECURITY WARNING] Bound to non-loopback host (${bindHost}) without API_AUTH_TOKEN; non-loopback /api/* requests will be rejected (403). Set API_AUTH_TOKEN to enable remote authenticated access.`);
+  } else if (API_AUTH_TOKEN) {
+    console.log('[AUTH] API_AUTH_TOKEN enabled: write endpoints and non-loopback API requests require token authentication.');
+  } else {
+    console.log('[AUTH] Loopback-only write mode active (set API_AUTH_TOKEN to enforce token auth on write endpoints).');
+  }
   startDigestScheduler({
     readPortfolio,
     fetchLiveQuotesMultiSource,
