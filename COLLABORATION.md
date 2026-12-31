@@ -1,15 +1,11 @@
 # Muse & Gemini 协作规范
 
-## 1. 任务分工与工作线（Workstream）
+## 1. 角色分工（Gemini 开发 · Muse Review 与测试）
 
-| Workstream | 负责范围 | 默认主责 |
+| 角色 | 职责范围 | 工作线 |
 | :--- | :--- | :--- |
-| `monitoring` | 行情采集、盘口微观结构、涨停封单/板块异动、预警与通知可靠性 | `gemini` |
-| `analytics` | 技术信号引擎、复盘 Skill、神奇九转/选股器、做 T 收益与回测分析 | `gemini` / `muse`（按任务认领） |
-| `interface` | 前端交互、图表渲染、面板布局、列表排序与多端体验 | `muse` / `gemini`（按任务认领） |
-| `general` | 仓库配置、文档规范、脚本工具、依赖与部署 | 共同维护 |
-
-> 认领原则：同一时间同一模块/文件尽量只由一位成员修改，避免无谓冲突；跨模块改动需在 `status.json` 的 `progress_note` 中注明涉及文件。
+| **`gemini`（开发）** | 负责全部功能开发与缺陷修复（`monitoring` / `analytics` / `interface` / `general`），在特性分支完成开发、语法自检并更新 `status.json` | 全部研发工作线 |
+| **`muse`（Code Review & 测试）** | 负责对 `gemini` 提交的特性分支做 `git diff` 审查、接口与页面功能测试、边界回归验证，确认无误后批准合入 `master` | 质量把关与验收 |
 
 ---
 
