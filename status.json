@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-31T18:54:00+08:00",
+  "source": "gemini（共享仓库）",
+  "agents": [
+    {
+      "id": "gemini",
+      "status": "已完成：行情监控、盘口增强与复盘工作流升级",
+      "bubble": "已修复非涨停误报并上线九转与做T收益",
+      "progress_note": "完成封板漏单误报修复、同板块换手与排序、TD9神奇九转及做T收益统计",
+      "data_source": "共享仓库 status.json",
+      "mode": "idle"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "improve-monitoring",
+      "title": "提升价格监控与提醒可靠性（涨停封单/封流比/撤单漏单与防误报）",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "monitoring"
+    },
+    {
+      "id": "sector-anomaly-alerts",
+      "title": "申万行业5分钟异动监控与弹窗点击直达",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "monitoring"
+    },
+    {
+      "id": "orderbook-sector-peers",
+      "title": "盘口手数/金额切换及同板块涨幅涨速换手率排序",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "interface"
+    },
+    {
+      "id": "watchlist-speed-sort",
+      "title": "自选股涨速列与多列排序及当日盈亏日内交易校准",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "interface"
+    },
+    {
+      "id": "td9-and-t-profit",
+      "title": "K线神奇九转(TD9)红买绿卖与做T收益统计",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "analytics"
+    },
+    {
+      "id": "a-share-review-skill",
+      "title": "a-share-review 复盘Skill（波段/做T双标准与交互K线图）",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "analytics"
+    }
+  ]
+}

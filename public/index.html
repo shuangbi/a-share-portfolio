@@ -1,0 +1,1311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A股智投 · 持仓管理与实时行情监控</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="scheme-cn">
+  <div class="futu-frame">
+    <!-- Far-Left Futu-style Icon Rail Navigation -->
+    <aside class="app-rail" aria-label="主导航">
+      <div class="rail-logo" title="A股智投">A</div>
+      <nav class="tabs rail-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="holdings" data-icon="💼">持仓 (<span id="count-holdings">0</span>/<span id="count-watchlist">0</span>)</button>
+        <button class="tab-btn" data-tab="quote" data-icon="📈">行情</button>
+        <button class="tab-btn" data-tab="etfvol" data-icon="📊">指数/ETF</button>
+        <button class="tab-btn" data-tab="limitup" data-icon="🔥">连板梯队</button>
+        <button class="tab-btn" data-tab="trades" data-icon="🧾">交易 (<span id="count-trades">0</span>)</button>
+        <button class="tab-btn" data-tab="screeners" data-icon="🔍">选股 (<span id="count-screeners">0</span>)</button>
+        <button class="tab-btn" data-tab="digest" data-icon="📰">简报 (<span id="count-reports">0</span>)</button>
+        <button class="tab-btn" data-tab="heatmap" data-icon="🗺️">热力图</button>
+        <button class="tab-btn" data-tab="strategies" data-icon="⏱️">分时策略</button>
+        <button class="tab-btn" data-tab="t0" data-icon="⚡">做T训练</button>
+        <button class="tab-btn hidden" data-tab="macro" data-icon="🌍">全球异动</button>
+      </nav>
+      <div class="rail-bottom">
+        <button id="btn-open-trade" class="btn btn-primary rail-cta-btn" title="记一笔交易">+ 记交易</button>
+      </div>
+    </aside>
+
+    <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-logo">A</div>
+        <div>
+          <h1 class="brand-title">A股智投 <span class="brand-sub">Portfolio &amp; Price Monitor</span></h1>
+          <div class="market-meta">
+            <span id="beijing-clock" class="mono">--:--:--</span>
+            <span id="market-status-badge" class="badge badge-neutral">检测中</span>
+            <span id="feed-source-badge" class="badge badge-info" title="点击切换实时/模拟行情">行情连接中</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="control-group">
+          <label for="portfolio-select" class="control-label">组合</label>
+          <select id="portfolio-select" class="select-input"></select>
+          <button id="btn-manage-portfolios" class="btn btn-ghost btn-sm" title="组合管理与显示、通知、模拟设置">⚙ 管理</button>
+        </div>
+
+        <div class="control-group">
+          <label for="poll-interval" class="control-label">刷新</label>
+          <select id="poll-interval" class="select-input">
+            <option value="3000" selected>3秒</option>
+            <option value="5000">5秒</option>
+            <option value="10000">10秒</option>
+            <option value="0">暂停</option>
+          </select>
+          <button id="btn-refresh-now" class="btn btn-ghost" title="立即刷新行情">↻ 刷新</button>
+        </div>
+
+        <div class="feed-health-wrap">
+          <button id="feed-health-indicator" type="button" class="feed-health-btn status-ok" title="查看各模块数据源与健康状态">
+            <span class="health-dot"></span>
+            <span id="feed-health-label">数据源检测中</span>
+          </button>
+          <div id="feed-health-popover" class="feed-health-popover hidden"></div>
+        </div>
+
+        <button id="btn-datasource-modal" class="btn btn-ghost" title="配置与检测直连/Python数据源">
+          📡 数据源
+        </button>
+      </div>
+    </header>
+
+    <!-- Top Holdings Risk Control Ticker (5s rotate/refresh) -->
+    <section id="holdings-risk-ticker" class="risk-ticker-bar hidden" aria-label="持仓量价风控轮播"></section>
+
+    <!-- Main Content Grid -->
+    <main class="main-grid">
+      <div class="main-left-column">
+        <!-- Paired Top Indices & Index Futures Grid -->
+        <section class="market-top-paired-grid" aria-label="主要指数与股指期货">
+          <div class="paired-a-share-grid">
+            <div class="index-strip-core" id="index-strip" aria-label="主要指数"></div>
+            <div class="futures-strip hidden" id="index-futures-strip" aria-label="股指期货主力"></div>
+          </div>
+          <div class="paired-side-indices" id="index-strip-extra" aria-label="全A中位数与亚太指数"></div>
+        </section>
+
+        <!-- Market Overview Group: Turnover + Breadth + Index Attribution & ETF Pulse -->
+        <div class="market-overview-stack">
+          <section id="etfvol-market-total-bar" class="market-total-bar hidden" aria-label="两市总成交预估"></section>
+          <section id="etfvol-pulse-bar" class="market-pulse-bar hidden" aria-label="上证指数归因与ETF资金脉冲"></section>
+        </div>
+
+        <!-- KPI Summary Cards -->
+        <section class="kpi-grid" id="kpi-grid">
+          <div class="kpi-card" id="kpi-card-assets">
+            <div class="kpi-label">总资产 (CNY)</div>
+            <div class="kpi-value mono" id="kpi-total-assets">¥0.00</div>
+            <div class="kpi-sub">
+              可用现金 <span id="kpi-cash-inline" class="mono">¥0.00</span>
+              <button id="btn-edit-cash" class="link-btn">调整</button>
+            </div>
+          </div>
+          <div class="kpi-card" id="kpi-card-market-value">
+            <div class="kpi-label">持仓总市值</div>
+            <div class="kpi-value mono" id="kpi-market-value">¥0.00</div>
+            <div class="kpi-sub">仓位占比 <span id="kpi-position-ratio" class="mono">0.0%</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">当日参考盈亏</div>
+            <div class="kpi-value mono" id="kpi-day-pnl">¥0.00</div>
+            <div class="kpi-sub">当日收益率 <span id="kpi-day-pnl-pct" class="mono">0.00%</span></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">累计浮动盈亏</div>
+            <div class="kpi-value mono" id="kpi-total-pnl">¥0.00</div>
+            <div class="kpi-sub">持仓收益率 <span id="kpi-total-pnl-pct" class="mono">0.00%</span></div>
+          </div>
+          <div class="kpi-card kpi-allocation-card" id="kpi-card-allocation">
+            <div class="kpi-allocation-donut" id="allocation-chart"></div>
+            <div class="kpi-allocation-info">
+              <div class="kpi-label" data-i18n="panel.allocation">资产配置占比</div>
+              <ul class="allocation-legend compact-legend" id="allocation-legend"></ul>
+            </div>
+          </div>
+        </section>
+
+      <!-- Left Column: Portfolio / Watchlist / Trades -->
+      <section class="panel main-panel">
+
+        <!-- Tab: Unified Holdings & Watchlist -->
+        <div class="tab-content active" id="tab-holdings">
+          <div class="hw-toolbar">
+            <div class="btn-row" id="hw-filter-pills">
+              <button type="button" class="chip-btn active" data-hw-filter="all">全部</button>
+              <button type="button" class="chip-btn" data-hw-filter="holding">仅持仓</button>
+              <button type="button" class="chip-btn" data-hw-filter="watch">仅自选</button>
+            </div>
+            <div class="search-box">
+              <input id="stock-search-input" type="text" placeholder="输入 A 股代码 / 名称 / 拼音缩写 (如 600519、茅台、ndsd)..." autocomplete="off" />
+              <div id="search-dropdown" class="search-dropdown hidden"></div>
+            </div>
+            <div class="signal-controls">
+              <label for="signal-period" class="control-label">短线周期</label>
+              <select id="signal-period" class="select-input">
+                <option value="5">5分钟</option>
+                <option value="15" selected>15分钟</option>
+                <option value="60">60分钟</option>
+                <option value="120">2小时</option>
+                <option value="101">日线</option>
+              </select>
+              <button id="btn-auto-signal" class="btn btn-ghost btn-sm active" title="持仓与自选出现短线买卖点时自动弹窗+声音提醒">
+                📡 买卖点提醒: 开
+              </button>
+              <select id="toast-dismiss-select" class="select-input compact-input" title="预警弹窗自动关闭停留时长">
+                <option value="30">弹窗 30秒</option>
+                <option value="60" selected>弹窗 1分钟</option>
+                <option value="180">弹窗 3分钟</option>
+                <option value="300">弹窗 5分钟</option>
+                <option value="0">弹窗常驻</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" id="hw-table">
+              <thead>
+                <tr>
+                  <th>股票 / 代码</th>
+                  <th class="num sortable" data-sort="price">现价 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="changePct">涨跌幅 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="speed" title="近5分钟涨跌幅变化">涨速 <span class="sort-ind"></span></th>
+                  <th class="num">持仓 / 成本</th>
+                  <th class="num sortable" data-sort="pnlPct">浮盈 / 仓位 <span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="score">短线信号 <span class="sort-ind"></span></th>
+                  <th class="num sortable" data-sort="rsi6">RSI6 / 量比 <span class="sort-ind"></span></th>
+                  <th>走势</th>
+                  <th class="actions-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="holdings-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="sub-panel-card">
+            <div class="sub-section-title" style="margin-top:0;justify-content:space-between;">
+              <span data-i18n="panel.alerts">价格预警与通知</span>
+              <span id="alert-active-count" class="badge badge-neutral">0 条生效</span>
+            </div>
+            <div class="watchlist-alerts-grid">
+              <form id="alert-form" class="alert-form">
+                <div class="form-row">
+                  <select id="alert-symbol" class="select-input full" required></select>
+                </div>
+                <div class="form-row two-col">
+                  <select id="alert-type" class="select-input">
+                    <option value="price_above" data-i18n="alert.priceAbove">价格 ≥ (元)</option>
+                    <option value="price_below" data-i18n="alert.priceBelow">价格 ≤ (元)</option>
+                    <option value="pct_above" data-i18n="alert.pctAbove">日涨幅 ≥ (%)</option>
+                    <option value="pct_below" data-i18n="alert.pctBelow">日跌幅 ≤ (-%)</option>
+                  </select>
+                  <input id="alert-threshold" type="number" step="0.01" placeholder="阈值" data-i18n-placeholder="alert.threshold" class="text-input" required />
+                </div>
+                <button type="submit" class="btn btn-primary full" data-i18n="alert.add">+ 添加监控预警</button>
+              </form>
+              <div>
+                <div class="sub-section-title" style="margin-top:0;" data-i18n="alert.rules">监控规则</div>
+                <ul id="alert-rules-list" class="alert-list"></ul>
+                <div class="sub-section-title">
+                  <span data-i18n="alert.history">触发记录</span>
+                  <button id="btn-clear-alert-history" class="link-btn" data-i18n="common.clear">清空</button>
+                </div>
+                <ul id="alert-history-list" class="alert-history-list"></ul>
+              </div>
+            </div>
+
+            <!-- Dynamic Trailing Stop-Loss & Step-Up Take-Profit -->
+            <div class="dynamic-stops-section" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+              <div class="sub-section-title" style="margin-top:0;justify-content:space-between;">
+                <span>⚡ 持仓动态止盈止损（每 5 分钟自动校准，可设基准幅度）</span>
+                <div class="btn-row">
+                  <span id="ds-last-adjust" class="muted mono" style="font-size:11px;">每5分钟自动校准</span>
+                  <button type="button" id="btn-recalibrate-ds" class="btn btn-ghost btn-xs">↻ 立即校准</button>
+                  <span id="ds-active-count" class="badge badge-neutral">0 条追踪中</span>
+                </div>
+              </div>
+              <form id="dynamic-stop-form" class="hw-toolbar" style="margin-bottom:8px;">
+                <select id="ds-symbol" class="select-input" style="min-width:150px;" required></select>
+                <label class="control-label">止盈基准% <input id="ds-step-pct" type="number" step="0.5" min="1" max="50" value="5" class="text-input compact-input" style="width:58px;" /></label>
+                <label class="control-label">止损基准% <input id="ds-trail-pct" type="number" step="0.5" min="1" max="50" value="5" class="text-input compact-input" style="width:58px;" /></label>
+                <button type="submit" class="btn btn-primary btn-sm">+ 应用/更新动态止盈止损</button>
+              </form>
+              <ul id="dynamic-stops-list" class="alert-list"></ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Trades -->
+        <div class="tab-content" id="tab-trades">
+          <div class="trades-toolbar">
+            <div class="btn-row">
+              <input id="trades-search-input" type="text" class="text-input compact-input" placeholder="按代码 / 名称 / 拼音缩写筛选记录 (如 hdgf)..." style="width:260px;" />
+              <span class="muted">自动计算加权持仓成本</span>
+            </div>
+            <div class="btn-row">
+              <button id="btn-export-json" class="btn btn-ghost btn-sm">导出 JSON</button>
+              <label class="btn btn-ghost btn-sm import-label">
+                导入 JSON
+                <input id="input-import-json" type="file" accept="application/json" hidden />
+              </label>
+              <button id="btn-reset-demo" class="btn btn-danger-ghost btn-sm">恢复示例数据</button>
+            </div>
+          </div>
+          <div id="t-profit-summary" class="t-profit-bar hidden"></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>方向</th>
+                  <th>股票 / 代码</th>
+                  <th class="num">成交价</th>
+                  <th class="num">数量</th>
+                  <th class="num">成交金额</th>
+                  <th>备注</th>
+                  <th class="num">操作</th>
+                </tr>
+              </thead>
+              <tbody id="trades-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab: Custom Screeners -->
+        <div class="tab-content" id="tab-screeners">
+          <div class="trades-toolbar">
+            <span class="muted">自定义多维度选股条件（价格、涨跌幅、成交额、量比、RSI6、均线、短线信号），支持一键运行与加入每日简报</span>
+            <div class="btn-row">
+              <button id="btn-run-all-screeners" class="btn btn-ghost btn-sm">▶ 运行全部已启用</button>
+              <button id="btn-new-screener" class="btn btn-primary btn-sm">+ 新建选股器</button>
+            </div>
+          </div>
+          <div id="screener-cards-list" class="screener-grid"></div>
+          <div id="screener-backtest-panel" class="screener-results-panel hidden">
+            <div class="sub-section-title" style="margin-top:16px;justify-content:space-between;">
+              <div>
+                <span id="backtest-title">历史回测胜率报告</span>
+                <span id="backtest-meta" class="muted" style="margin-left:8px;"></span>
+              </div>
+              <button type="button" id="btn-close-backtest" class="btn btn-ghost btn-xs">收起</button>
+            </div>
+            <div id="backtest-horizon-cards" class="backtest-grid"></div>
+            <div class="table-wrap" style="margin-top:10px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>触发时间</th>
+                    <th>股票 / 代码</th>
+                    <th class="num">买入价</th>
+                    <th class="num">3周期净收益</th>
+                    <th class="num">5周期净收益</th>
+                    <th class="num">10周期净收益</th>
+                    <th class="num">5周期最大回撤</th>
+                  </tr>
+                </thead>
+                <tbody id="backtest-trades-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="screener-results-panel" class="screener-results-panel hidden">
+            <div class="sub-section-title" style="margin-top:16px;">
+              <span id="screener-results-title">选股结果</span>
+              <span id="screener-results-meta" class="muted"></span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>股票 / 代码</th>
+                    <th>板块</th>
+                    <th class="num">现价</th>
+                    <th class="num">涨跌幅</th>
+                    <th class="num">成交额(亿)</th>
+                    <th>短线信号</th>
+                    <th class="num">RSI6 / 量比</th>
+                    <th class="actions-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="screener-results-tbody"></tbody>
+              </table>
+            </div>
+            <div id="screener-pagination" class="pagination-bar hidden">
+              <div class="btn-row">
+                <span id="screener-page-info" class="muted mono"></span>
+                <label for="screener-page-size" class="control-label" style="margin-left:8px;">每页</label>
+                <select id="screener-page-size" class="select-input">
+                  <option value="10" selected>10 条</option>
+                  <option value="20">20 条</option>
+                  <option value="50">50 条</option>
+                </select>
+              </div>
+              <div class="btn-row" id="screener-page-buttons"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Daily Market Digest -->
+        <div class="tab-content" id="tab-digest">
+          <div class="digest-config-card">
+            <div class="digest-config-row">
+              <label class="checkbox-row">
+                <input id="digest-auto-enabled" type="checkbox" checked />
+                <span>收盘后自动执行</span>
+              </label>
+              <div class="control-group">
+                <label for="digest-schedule-time" class="control-label">执行时间 (北京时间)</label>
+                <input id="digest-schedule-time" type="time" class="text-input compact-input" value="15:05" />
+              </div>
+              <label class="checkbox-row">
+                <input id="digest-weekdays-only" type="checkbox" checked />
+                <span>仅交易日 (周一至周五)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="digest-show-market-value" type="checkbox" checked />
+                <span>显示总资产与持仓市值</span>
+              </label>
+              <div class="btn-row" style="margin-left:auto;">
+                <button id="btn-save-digest-config" class="btn btn-ghost btn-sm">保存配置</button>
+                <button id="btn-run-digest-now" class="btn btn-primary btn-sm">⚡ 立即生成今日简报</button>
+              </div>
+            </div>
+            <div class="digest-config-row" style="margin-top:8px;">
+              <label for="digest-webhook-url" class="control-label" style="white-space:nowrap;">推送 Webhook</label>
+              <input id="digest-webhook-url" type="url" class="text-input" placeholder="可选：粘贴企业微信 / 钉钉 / 飞书 / 通用 Webhook URL，收盘简报生成后自动推送" />
+              <select id="digest-webhook-type" class="select-input">
+                <option value="auto">自动识别</option>
+                <option value="wecom">企业微信</option>
+                <option value="dingtalk">钉钉</option>
+                <option value="feishu">飞书</option>
+                <option value="generic">通用 JSON</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="digest-viewer-col" style="margin-top:12px;">
+            <div class="digest-viewer-header">
+              <span id="digest-viewer-title" class="panel-title">市场简报详情</span>
+              <div class="btn-row">
+                <select id="digest-history-select" class="select-input" title="切换历史简报日期"></select>
+                <button id="btn-copy-digest-md" class="btn btn-ghost btn-sm" disabled>复制 Markdown</button>
+                <button id="btn-download-digest-md" class="btn btn-ghost btn-sm" disabled>下载 .md</button>
+              </div>
+            </div>
+            <div id="digest-report-viewer" class="digest-report-viewer">
+              <div class="empty-state">点击上方「⚡ 立即生成今日简报」查看今日市场复盘</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Sector Heatmap -->
+        <div class="tab-content" id="tab-heatmap">
+          <div class="trades-toolbar">
+            <div class="btn-row">
+              <span class="muted" id="heatmap-status-meta">行业板块实时热力图与成份股钻取</span>
+            </div>
+            <div class="btn-row">
+              <label for="heatmap-min-cap" class="control-label">最小市值(亿)</label>
+              <input id="heatmap-min-cap" type="number" min="0" step="50" value="0" class="text-input compact-input" style="width:90px;" />
+              <label for="heatmap-refresh-interval" class="control-label">自动刷新</label>
+              <select id="heatmap-refresh-interval" class="select-input">
+                <option value="0">关闭</option>
+                <option value="15">15秒</option>
+                <option value="30" selected>30秒</option>
+                <option value="60">1分钟</option>
+                <option value="300">5分钟</option>
+              </select>
+              <button id="btn-refresh-heatmap" class="btn btn-primary btn-sm">↻ 刷新板块</button>
+            </div>
+          </div>
+          <div id="heatmap-grid" class="heatmap-grid"></div>
+          <div id="heatmap-detail-panel" class="heatmap-detail-panel hidden">
+            <div class="heatmap-detail-grid">
+              <div class="digest-section">
+                <div class="digest-viewer-header">
+                  <h4 id="heatmap-sector-title">板块分时走势</h4>
+                  <span id="heatmap-sector-meta" class="muted"></span>
+                </div>
+                <div id="heatmap-intraday-chart" class="kline-chart-box" style="min-height:190px;"></div>
+              </div>
+              <div class="digest-section">
+                <h4>领涨与活跃成份股</h4>
+                <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+                  <table class="data-table" id="heatmap-stocks-table">
+                    <thead>
+                      <tr>
+                        <th>股票</th>
+                        <th class="num sortable" data-hm-sort="price">现价 <span class="sort-ind"></span></th>
+                        <th class="num sortable" data-hm-sort="changePct">涨跌幅 <span class="sort-ind"></span></th>
+                        <th class="num sortable" data-hm-sort="turnoverPct">换手% <span class="sort-ind"></span></th>
+                        <th class="actions-col">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="heatmap-stocks-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Intraday RSI5/RSI14 Strategies -->
+        <div class="tab-content" id="tab-strategies">
+          <div class="trades-toolbar">
+            <div class="btn-row">
+              <label for="str-symbol-select" class="control-label">标的</label>
+              <select id="str-symbol-select" class="select-input"></select>
+              <input id="str-custom-code" type="text" class="text-input compact-input" placeholder="或输入代码如 600259" style="width:140px;" />
+              <select id="str-period-select" class="select-input">
+                <option value="1m" selected>1分钟分时 (VWAP)</option>
+                <option value="5m">5分钟线</option>
+              </select>
+              <button id="btn-load-intraday-str" class="btn btn-primary btn-sm">加载分时与信号</button>
+            </div>
+            <span id="str-chart-meta" class="muted">RSI5/RSI14 + 日内均价线 B/S 信号引擎</span>
+          </div>
+
+          <div id="str-intraday-chart" class="kline-chart-box" style="min-height:290px;margin-bottom:12px;"></div>
+
+          <div class="strategy-config-grid">
+            <div class="digest-section">
+              <div class="digest-viewer-header">
+                <h4>全局策略参数 (B/S 信号阈值)</h4>
+                <div class="btn-row">
+                  <button id="btn-reset-str-cfg" class="btn btn-ghost btn-sm">恢复默认</button>
+                  <button id="btn-save-str-cfg" class="btn btn-primary btn-sm">保存全局参数</button>
+                </div>
+              </div>
+              <div class="form-row two-col" style="margin-top:8px;">
+                <div class="form-field">
+                  <label>买点 RSI(5) 下限 (&lt; 拐头向上)</label>
+                  <input id="str-g-rsi5-lower" type="number" class="text-input" value="30" />
+                </div>
+                <div class="form-field">
+                  <label>买点 RSI(14) 下限 (趋势过滤)</label>
+                  <input id="str-g-rsi14-lower" type="number" class="text-input" value="40" />
+                </div>
+              </div>
+              <div class="form-row two-col" style="margin-top:8px;">
+                <div class="form-field">
+                  <label>卖点 RSI(5) 上限 (&gt; 拐头向下)</label>
+                  <input id="str-g-rsi5-upper" type="number" class="text-input" value="70" />
+                </div>
+                <div class="form-field">
+                  <label>卖点 RSI(14) 上限</label>
+                  <input id="str-g-rsi14-upper" type="number" class="text-input" value="60" />
+                </div>
+              </div>
+              <div class="form-row two-col" style="margin-top:8px;">
+                <div class="form-field">
+                  <label>主板卖点最小涨幅 (%)</label>
+                  <input id="str-g-rise-main" type="number" step="0.1" class="text-input" value="4" />
+                </div>
+                <div class="form-field">
+                  <label>创业/科创卖点最小涨幅 (%)</label>
+                  <input id="str-g-rise-chi" type="number" step="0.1" class="text-input" value="8" />
+                </div>
+              </div>
+            </div>
+
+            <div class="digest-section">
+              <div class="digest-viewer-header">
+                <h4>单只股票个性化参数覆盖</h4>
+                <button id="btn-save-stock-str" class="btn btn-primary btn-sm">保存单股设置</button>
+              </div>
+              <div class="muted" id="str-override-target-label" style="margin-bottom:8px;">当前股票：请在上方选择</div>
+              <div class="form-row two-col">
+                <div class="form-field">
+                  <label>单股买点 RSI(5) 下限</label>
+                  <input id="str-s-rsi5-lower" type="number" class="text-input" placeholder="继承全局" />
+                </div>
+                <div class="form-field">
+                  <label>单股卖点 RSI(5) 上限</label>
+                  <input id="str-s-rsi5-upper" type="number" class="text-input" placeholder="继承全局" />
+                </div>
+              </div>
+              <div class="form-row two-col" style="margin-top:8px;">
+                <div class="form-field">
+                  <label>单股卖点 RSI(14) 上限</label>
+                  <input id="str-s-rsi14-upper" type="number" class="text-input" placeholder="继承全局" />
+                </div>
+                <div class="form-field">
+                  <label>单股卖点最小涨幅 (%)</label>
+                  <input id="str-s-rise-min" type="number" step="0.1" class="text-input" placeholder="继承全局" />
+                </div>
+              </div>
+              <div class="sub-section-title" style="margin-top:10px;">已配置个性化股票</div>
+              <ul id="str-overrides-list" class="alert-list" style="max-height:110px;overflow-y:auto;"></ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: T0 Intraday Trainer -->
+        <div class="tab-content" id="tab-t0">
+          <div class="trades-toolbar">
+            <div class="btn-row">
+              <button class="chip-btn active" id="t0-subtab-work" data-t0-view="work">🎮 做T实战练习台</button>
+              <button class="chip-btn" id="t0-subtab-hist" data-t0-view="history">🏆 历史战绩统计</button>
+              <span id="t0-identity-badge" class="badge badge-info">准备抽题</span>
+              <button id="t0-btn-reveal" class="btn btn-ghost btn-xs hidden">提前揭晓身份</button>
+            </div>
+            <div class="btn-row">
+              <button id="t0-btn-blind" class="btn btn-primary btn-sm">🎲 双盲随机抽题</button>
+              <input id="t0-custom-symbol" type="text" class="text-input compact-input" placeholder="股票代码/简称" style="width:120px;" />
+              <input id="t0-custom-date" type="text" class="text-input compact-input" placeholder="YYYYMMDD(可选)" style="width:125px;" />
+              <button id="t0-btn-custom" class="btn btn-ghost btn-sm">指定练习</button>
+            </div>
+          </div>
+
+          <div id="t0-view-work">
+            <div class="t0-charts-grid">
+              <div class="digest-section">
+                <div class="digest-viewer-header">
+                  <h4>前日日K线参考 (防未来函数)</h4>
+                  <span id="t0-prior-meta" class="muted"></span>
+                </div>
+                <div id="t0-prior-chart" class="kline-chart-box" style="min-height:220px;"></div>
+              </div>
+              <div class="digest-section">
+                <div class="digest-viewer-header">
+                  <h4 id="t0-replay-title">当日1分钟分时回放</h4>
+                  <span id="t0-replay-meta" class="muted mono">0 / 240</span>
+                </div>
+                <div id="t0-replay-chart" class="kline-chart-box" style="min-height:220px;"></div>
+              </div>
+            </div>
+
+            <div class="t0-controls-bar">
+              <div class="btn-row">
+                <button id="t0-step-1" class="btn btn-ghost btn-sm">+1分</button>
+                <button id="t0-step-5" class="btn btn-ghost btn-sm">+5分</button>
+                <button id="t0-step-15" class="btn btn-ghost btn-sm">+15分</button>
+                <button id="t0-play-toggle" class="btn btn-primary btn-sm">▶ 自动播放 (Space)</button>
+                <select id="t0-speed" class="select-input">
+                  <option value="600">1x</option>
+                  <option value="250" selected>2x</option>
+                  <option value="100">5x</option>
+                  <option value="40">10x</option>
+                </select>
+                <button id="t0-settle" class="btn btn-danger-ghost btn-sm">🏁 收盘结算</button>
+              </div>
+              <div id="t0-bar-readout" class="mono muted">等待抽题...</div>
+            </div>
+
+            <div class="t0-trade-grid">
+              <div class="digest-section">
+                <h4>模拟做T下单 (A股 T+1 规则 · 整手 · 规费精算)</h4>
+                <div class="t0-account-stats mono" id="t0-account-stats"></div>
+                <div class="form-row three-col" style="margin-top:8px;">
+                  <div class="form-field">
+                    <label>委托数量 (100整数倍)</label>
+                    <input id="t0-order-qty" type="number" step="100" min="100" value="500" class="text-input" />
+                  </div>
+                  <div class="form-field">
+                    <label>快捷仓位</label>
+                    <div class="btn-row">
+                      <button type="button" class="chip-btn t0-qty-chip" data-qty="200">200</button>
+                      <button type="button" class="chip-btn t0-qty-chip" data-qty="500">500</button>
+                      <button type="button" class="chip-btn t0-qty-chip" data-qty="1000">1000</button>
+                      <button type="button" class="chip-btn" id="t0-qty-half">半仓</button>
+                      <button type="button" class="chip-btn" id="t0-qty-all">全仓</button>
+                    </div>
+                  </div>
+                  <div class="form-field">
+                    <label>即时市价撮合</label>
+                    <div class="btn-row">
+                      <button id="t0-btn-buy" class="btn btn-sm" style="background:var(--up);color:#fff;flex:1;">买入做T</button>
+                      <button id="t0-btn-sell" class="btn btn-sm" style="background:var(--down);color:#fff;flex:1;">卖出底仓</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="digest-section">
+                <h4>做T绩效与成交流水</h4>
+                <div class="digest-mini-grid" id="t0-metrics-grid"></div>
+                <div class="table-wrap" style="max-height:130px;overflow-y:auto;margin-top:8px;">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>时间</th><th>方向</th><th class="num">价格</th><th class="num">股数</th><th class="num">规费</th></tr>
+                    </thead>
+                    <tbody id="t0-fills-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="t0-view-history" class="hidden">
+            <div class="digest-mini-grid" id="t0-history-summary" style="margin-bottom:12px;"></div>
+            <div class="trades-toolbar">
+              <span class="muted">所有已结算做T训练记录</span>
+              <button id="t0-clear-history" class="btn btn-danger-ghost btn-sm">清空全部战绩</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    <th>标的</th>
+                    <th>模式</th>
+                    <th class="num">笔数</th>
+                    <th class="num">做T净收益</th>
+                    <th class="num">每股降本</th>
+                    <th class="num">持股不动</th>
+                    <th class="num">规费</th>
+                    <th class="actions-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="t0-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Index & ETF Volume Monitor (with inner Broad / Sector sub-tabs) -->
+        <div class="tab-content" id="tab-etfvol">
+          <div class="trades-toolbar">
+            <div class="btn-row">
+              <div class="period-pills" id="etf-subtab-pills">
+                <button type="button" class="chip-btn active" data-etf-subtab="broad">📊 宽基 / 指数 (15)</button>
+                <button type="button" class="chip-btn" data-etf-subtab="sector">🏭 行业 ETF (Top 20)</button>
+              </div>
+              <div id="etfvol-summary-badges" class="btn-row" style="margin-left:6px;"></div>
+            </div>
+            <div class="btn-row">
+              <select id="etfvol-sort" class="select-input">
+                <option value="pace_desc" selected>按放量倍数降序</option>
+                <option value="pace_asc">按缩量程度升序</option>
+                <option value="amt_desc">按今日成交额降序</option>
+                <option value="pct_desc">按涨跌幅降序</option>
+              </select>
+              <select id="etfvol-refresh-interval" class="select-input" title="自动刷新间隔">
+                <option value="0">手动</option>
+                <option value="15" selected>15秒</option>
+                <option value="30">30秒</option>
+                <option value="60">1分钟</option>
+              </select>
+              <button id="btn-refresh-etfvol" class="btn btn-primary btn-sm">↻ 刷新</button>
+            </div>
+          </div>
+          <div id="etfvol-status-meta" class="muted" style="font-size:12px;margin-bottom:8px;">点击刷新加载指数与ETF日内放缩量数据</div>
+
+          <!-- Inner Sub-tab: Broad ETFs & Indices -->
+          <div id="etf-pane-broad">
+            <div class="btn-row" id="broadetf-group-pills" style="margin-bottom:8px;">
+              <button type="button" class="chip-btn active" data-group="all">全部 (15)</button>
+              <button type="button" class="chip-btn" data-group="index">核心指数 (7)</button>
+              <button type="button" class="chip-btn" data-group="broad_etf">宽基ETF (8)</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>指数 / 宽基ETF</th>
+                    <th class="num sortable-th" data-sort="changePct">现价 / 涨跌 <span class="sort-ind"></span></th>
+                    <th class="num sortable-th" data-sort="todayAmountYi">今日成交额(预估) <span class="sort-ind"></span></th>
+                    <th class="num sortable-th" data-sort="prevAmountYi">上日成交额 <span class="sort-ind"></span></th>
+                    <th class="num sortable-th" data-sort="diffYi">预估增减 <span class="sort-ind"></span></th>
+                    <th class="sortable-th" data-sort="paceRatio">日内放缩量比 (vs 昨日) <span class="sort-ind">▼</span></th>
+                    <th class="actions-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="broadetf-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Inner Sub-tab: Sector ETFs -->
+          <div id="etf-pane-sector" class="hidden">
+            <div class="btn-row" id="sectoretf-rank-pills" style="margin-bottom:8px;">
+              <span class="muted" style="font-size:12px;">选取口径:</span>
+              <button type="button" class="chip-btn active" data-rank="amount">成交额 Top 20</button>
+              <button type="button" class="chip-btn" data-rank="changePct">涨跌幅 Top 20</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>行业 ETF</th>
+                    <th class="num sortable-th" data-sort="changePct">现价 / 涨跌 <span class="sort-ind"></span></th>
+                    <th class="num sortable-th" data-sort="todayAmountYi">今日成交额(预估) <span class="sort-ind"></span></th>
+                    <th class="num sortable-th" data-sort="prevAmountYi">上日成交额 <span class="sort-ind"></span></th>
+                    <th class="num sortable-th" data-sort="diffYi">预估增减 <span class="sort-ind"></span></th>
+                    <th class="sortable-th" data-sort="paceRatio">日内放缩量比 (vs 昨日) <span class="sort-ind">▼</span></th>
+                    <th class="actions-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="sectoretf-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Limit-Up Ladder (连板梯队) -->
+        <div class="tab-content" id="tab-limitup">
+          <div class="sub-toolbar">
+            <div>
+              <h3 class="sub-title">🔥 涨停连板梯队与市场情绪</h3>
+              <div id="limitup-meta" class="muted" style="font-size:12px;">点击刷新加载当日涨停连板与炸板数据</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-toggle-only-lianban" class="chip-btn">仅看连板 (≥2板)</button>
+              <button type="button" id="btn-refresh-limitup" class="btn btn-primary btn-sm">↻ 刷新</button>
+            </div>
+          </div>
+          <div id="limitup-summary" class="limitup-summary-grid"></div>
+          <div id="limitup-industries" class="limitup-industries-row"></div>
+          <div id="limitup-ladder" class="limitup-ladder-list"></div>
+          <div class="limitup-zb-wrap">
+            <div class="sub-section-title" style="margin:0 0 6px;">💥 炸板股池（回落未封住）</div>
+            <div id="limitup-zb-list" class="limitup-zb-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Global Macro & Incident Monitor -->
+        <div class="tab-content" id="tab-macro">
+          <div class="digest-config-card">
+            <div class="digest-config-row">
+              <label class="checkbox-row">
+                <input id="macro-enabled" type="checkbox" checked />
+                <span>启用后台实时监控</span>
+              </label>
+              <label class="control-label">
+                日内涨跌阈值(%)
+                <input id="macro-daily-threshold" type="number" min="0.3" max="20" step="0.1" value="1.5" class="text-input compact-input" style="width:72px;" />
+              </label>
+              <label class="control-label">
+                15分钟急变阈值(%)
+                <input id="macro-spike-threshold" type="number" min="0.2" max="10" step="0.1" value="0.8" class="text-input compact-input" style="width:72px;" />
+              </label>
+              <label class="control-label">
+                轮询间隔(秒)
+                <input id="macro-poll-interval" type="number" min="15" max="300" step="5" value="30" class="text-input compact-input" style="width:72px;" />
+              </label>
+              <label class="checkbox-row">
+                <input id="macro-webhook-enabled" type="checkbox" />
+                <span>异动推送到 Webhook</span>
+              </label>
+              <button id="btn-save-macro-config" class="btn btn-primary btn-sm">保存配置</button>
+              <button id="btn-poll-macro-now" class="btn btn-ghost btn-sm">↻ 立即刷新</button>
+            </div>
+            <div id="macro-status-meta" class="muted" style="font-size:12px;margin-top:6px;">正在初始化全球宏观监控...</div>
+            <div class="digest-config-row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+              <span class="control-label">快捷添加:</span>
+              <div id="macro-presets-row" class="btn-row"></div>
+              <input id="macro-custom-secid" type="text" placeholder="SecID 如 100.KS11" class="text-input compact-input" style="width:130px;" />
+              <input id="macro-custom-name" type="text" placeholder="名称 如 韩国KOSPI" class="text-input compact-input" style="width:120px;" />
+              <input id="macro-custom-cat" type="text" placeholder="分类 如 亚太" class="text-input compact-input" style="width:90px;" />
+              <button id="btn-add-macro-asset" class="btn btn-ghost btn-sm">+ 添加监控</button>
+            </div>
+          </div>
+
+          <div id="macro-quotes-grid" class="macro-grid"></div>
+
+          <div class="sub-section-title" style="margin-top:16px;justify-content:space-between;">
+            <span>🚨 实时异动事件流</span>
+            <button id="btn-clear-macro-incidents" class="btn btn-ghost btn-xs">清空记录</button>
+          </div>
+          <div id="macro-incidents-list" class="macro-incidents-list"></div>
+
+          <div class="sub-section-title" style="margin-top:16px;">
+            <span>📰 7×24 突发财经快讯（含宏观/政策关键词预警）</span>
+          </div>
+          <div id="macro-news-list" class="macro-incidents-list"></div>
+        </div>
+
+        <!-- Tab: Embedded Quote & K-Line View (non-modal) -->
+        <div class="tab-content" id="tab-quote">
+          <div id="kline-modal" class="inline-quote-shell">
+            <div class="quote-workspace">
+              <aside id="quote-stock-sidebar" class="quote-stock-sidebar" aria-label="行情标的切换">
+                <div class="quote-sidebar-head">持仓与自选</div>
+                <div id="quote-stock-list" class="quote-stock-list"></div>
+              </aside>
+              <div class="inline-quote-card">
+              <div class="modal-header inline-quote-header">
+                <div>
+                  <h3 id="kline-modal-title">行情与短线分析</h3>
+                  <div id="kline-modal-sub" class="muted"></div>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="kline-btn-watch" class="btn btn-ghost btn-xs">+ 自选</button>
+                  <button type="button" id="kline-btn-trade" class="btn btn-ghost btn-xs">交易</button>
+                  <button type="button" id="btn-quote-back" class="btn btn-ghost btn-xs">← 返回</button>
+                </div>
+              </div>
+              <div class="modal-body inline-quote-body">
+                <div id="kline-pro-toolbar" class="kline-pro-toolbar">
+                  <div class="btn-row period-pills" id="kline-period-pills">
+                    <span class="muted" style="font-size:11px;">周期:</span>
+                    <button type="button" class="chip-btn" data-period="intraday">分时</button>
+                    <button type="button" class="chip-btn" data-period="5">5分</button>
+                    <button type="button" class="chip-btn active" data-period="15">15分</button>
+                    <button type="button" class="chip-btn" data-period="60">60分</button>
+                    <button type="button" class="chip-btn" data-period="120">2小时</button>
+                    <button type="button" class="chip-btn" data-period="101">日K</button>
+                  </div>
+                  <div class="btn-row" id="kline-main-ind-pills">
+                    <span class="muted" style="font-size:11px;">主图:</span>
+                    <button type="button" class="chip-btn active" data-main-ind="MA">MA</button>
+                    <button type="button" class="chip-btn" data-main-ind="BOLL">BOLL</button>
+                    <button type="button" class="chip-btn" data-main-ind="BOX">箱体/VWAP</button>
+                    <button type="button" id="kline-td9-toggle" class="chip-btn active" title="显示/隐藏神奇九转 (TD序列 1-9)">九转</button>
+                  </div>
+                  <div class="btn-row" id="kline-sub-ind-pills">
+                    <span class="muted" style="font-size:11px;">副图:</span>
+                    <button type="button" class="chip-btn active" data-sub-ind="MACD">MACD</button>
+                    <button type="button" class="chip-btn" data-sub-ind="KDJ">KDJ</button>
+                    <button type="button" class="chip-btn" data-sub-ind="RSI">RSI</button>
+                    <button type="button" class="chip-btn" data-sub-ind="NONE">隐藏</button>
+                  </div>
+                  <div class="btn-row">
+                    <span class="muted" style="font-size:11px;">叠加:</span>
+                    <select id="kline-overlay-select" class="select-input" style="padding:2px 6px;font-size:11px;">
+                      <option value="">不叠加</option>
+                      <option value="sh000001">上证指数</option>
+                      <option value="sh000300">沪深300</option>
+                      <option value="sz399006">创业板指</option>
+                      <option value="sh000688">科创50</option>
+                      <option value="custom">自定义代码</option>
+                    </select>
+                    <div id="kline-overlay-custom-wrap" class="search-box hidden" style="position:relative;">
+                      <input id="kline-overlay-custom" type="text" placeholder="代码/名称/拼音 如xjs" autocomplete="off" class="text-input compact-input" style="width:136px;padding:2px 6px;font-size:11px;" />
+                      <div id="kline-overlay-dropdown" class="search-dropdown hidden" style="min-width:210px;"></div>
+                    </div>
+                    <button type="button" id="kline-btn-pan-left" class="chip-btn" title="向左查看更早历史">◀ 更早</button>
+                    <button type="button" id="kline-btn-pan-right" class="chip-btn" title="向右查看较新K线">较新 ▶</button>
+                    <button type="button" id="kline-btn-pan-latest" class="chip-btn" title="回到最新K线">最新</button>
+                    <button type="button" id="kline-btn-zoom-in" class="chip-btn" title="放大K线 (减少可见根数)">放大 +</button>
+                    <button type="button" id="kline-btn-zoom-out" class="chip-btn" title="缩小K线 (查看更多根数)">缩小 -</button>
+                  </div>
+                </div>
+                <div class="kline-main-layout">
+                  <div id="kline-chart-container" class="kline-chart-box"></div>
+                  <aside id="kline-orderbook-panel" class="kline-orderbook-panel hidden"></aside>
+                </div>
+                <div id="kline-nav-bar" class="kline-nav-bar hidden" style="margin-top:8px;">
+                  <div class="btn-row">
+                    <button type="button" id="kline-btn-prev" class="chip-btn" title="上一只 (←)">◀ 上一只</button>
+                    <select id="kline-stock-select" class="kline-stock-select" title="快速切换股票"></select>
+                    <button type="button" id="kline-btn-next" class="chip-btn" title="下一只 (→)">下一只 ▶</button>
+                  </div>
+                  <span id="kline-nav-pos" class="muted mono" style="font-size:12px;"></span>
+                </div>
+                <div class="signal-detail-grid" id="kline-signal-details"></div>
+              </div>
+            </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+
+      <!-- Right Column: Global Macro Feed -->
+      <aside class="side-column">
+        <!-- Global Macro Incident Live Panel -->
+        <section class="panel" id="side-macro-panel">
+          <div class="panel-header compact">
+            <h2 class="panel-title">🌍 全球异动速递</h2>
+            <div class="btn-row">
+              <button id="btn-side-macro-all" class="btn btn-ghost btn-xs" title="查看全部异动历史与详情">全部 (<span id="count-macro-incidents">0</span>)</button>
+              <button id="btn-side-macro-poll" class="btn btn-ghost btn-xs" title="立即刷新全球行情">↻</button>
+              <button id="btn-side-macro-more" class="btn btn-ghost btn-xs" title="打开阈值与详细设置">设置</button>
+            </div>
+          </div>
+          <div id="side-macro-tickers" class="side-macro-tickers"></div>
+          <div id="side-macro-incidents" class="side-macro-incidents"></div>
+          <div id="side-macro-news" class="side-macro-news"></div>
+        </section>
+      </aside>
+    </main>
+    </div>
+  </div>
+
+  <!-- Trade Modal -->
+  <div id="trade-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>记录交易</h3>
+        <button class="icon-close" data-close="trade-modal">&times;</button>
+      </div>
+      <form id="trade-form" class="modal-body">
+        <div class="side-toggle">
+          <button type="button" class="side-btn active buy" data-side="BUY">买入</button>
+          <button type="button" class="side-btn sell" data-side="SELL">卖出</button>
+        </div>
+        <div class="form-field">
+          <label>股票 (代码 / 名称 / 拼音首字母缩写)</label>
+          <div class="search-box">
+            <input id="trade-symbol" type="text" class="text-input" placeholder="如 600519、茅台 或 gzmt" autocomplete="off" required />
+            <div id="trade-search-dropdown" class="search-dropdown hidden"></div>
+          </div>
+          <div id="trade-stock-preview" class="field-hint"></div>
+        </div>
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>成交价格 (¥)</label>
+            <input id="trade-price" type="number" step="0.01" min="0.01" class="text-input" required />
+          </div>
+          <div class="form-field">
+            <label>成交股数 (股)</label>
+            <input id="trade-shares" type="number" step="1" min="1" class="text-input" required />
+          </div>
+        </div>
+        <div class="quick-shares">
+          <button type="button" class="chip-btn" data-shares="100">100股(1手)</button>
+          <button type="button" class="chip-btn" data-shares="500">500股</button>
+          <button type="button" class="chip-btn" data-shares="1000">1000股</button>
+          <button type="button" class="chip-btn" id="btn-sell-all">全部持仓</button>
+        </div>
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>成交日期 (记录持仓起始时间)</label>
+            <input id="trade-date" type="date" class="text-input" required />
+          </div>
+          <div class="form-field">
+            <label>备注 (可选)</label>
+            <input id="trade-note" type="text" class="text-input" placeholder="如：突破加仓 / 止盈减仓" />
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="trade-sync-cash" type="checkbox" checked />
+          <span>同步扣减 / 增加可用现金</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="trade-modal">取消</button>
+          <button type="submit" class="btn btn-primary">确认提交</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Cash Modal -->
+  <div id="cash-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>调整可用现金</h3>
+        <button class="icon-close" data-close="cash-modal">&times;</button>
+      </div>
+      <form id="cash-form" class="modal-body">
+        <div class="form-field">
+          <label>可用现金余额 (¥)</label>
+          <input id="cash-input" type="number" step="0.01" min="0" class="text-input" required />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="cash-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Holding Modal -->
+  <div id="edit-holding-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>修改现有持仓</h3>
+        <button class="icon-close" data-close="edit-holding-modal">&times;</button>
+      </div>
+      <form id="edit-holding-form" class="modal-body">
+        <input id="edit-holding-orig-symbol" type="hidden" />
+        <div class="form-field">
+          <label>股票 (支持修改代码 / 名称 / 拼音缩写)</label>
+          <div class="search-box">
+            <input id="edit-holding-symbol" type="text" class="text-input" autocomplete="off" required />
+            <div id="edit-holding-dropdown" class="search-dropdown hidden"></div>
+          </div>
+          <div id="edit-holding-preview" class="field-hint"></div>
+        </div>
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>持仓股数 (股)</label>
+            <input id="edit-holding-shares" type="number" step="1" min="1" class="text-input" required />
+          </div>
+          <div class="form-field">
+            <label>持仓成本价 (¥)</label>
+            <input id="edit-holding-cost" type="number" step="0.001" min="0.001" class="text-input" required />
+          </div>
+        </div>
+        <div class="form-field">
+          <label>建仓日期 (持仓起始时间)</label>
+          <input id="edit-holding-date" type="date" class="text-input" required />
+        </div>
+        <label class="checkbox-row">
+          <input id="edit-holding-sync-cash" type="checkbox" />
+          <span>按持仓成本变动差额同步调整可用现金</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="edit-holding-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Screener Editor Modal -->
+  <div id="screener-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3 id="screener-modal-title">新建自定义选股器</h3>
+        <button class="icon-close" data-close="screener-modal">&times;</button>
+      </div>
+      <form id="screener-form" class="modal-body">
+        <input id="scr-id" type="hidden" />
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>选股器名称</label>
+            <input id="scr-name" type="text" class="text-input" placeholder="如：放量突破20日线" required />
+          </div>
+          <div class="form-field">
+            <label>选股范围</label>
+            <select id="scr-universe" class="select-input full">
+              <option value="all_catalog">核心股池 + 自选与持仓</option>
+              <option value="market_top">全市场成交额前80活跃股 (需联网)</option>
+              <option value="watchlist_holdings">仅限自选股与持仓</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>策略说明 (可选)</label>
+            <input id="scr-desc" type="text" class="text-input" placeholder="简述该选股逻辑" />
+          </div>
+          <div class="form-field">
+            <label>指标周期</label>
+            <select id="scr-period" class="select-input full">
+              <option value="101">日线 (101)</option>
+              <option value="120">2小时 (120分钟)</option>
+              <option value="60">60分钟</option>
+              <option value="15">15分钟</option>
+              <option value="5">5分钟</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label>板块限制 (不选则全部)</label>
+          <div class="chip-check-group" id="scr-boards-group">
+            <label class="chip-check"><input type="checkbox" value="沪市主板" /> 沪市主板</label>
+            <label class="chip-check"><input type="checkbox" value="深市主板" /> 深市主板</label>
+            <label class="chip-check"><input type="checkbox" value="创业板" /> 创业板</label>
+            <label class="chip-check"><input type="checkbox" value="科创板" /> 科创板</label>
+            <label class="chip-check"><input type="checkbox" value="北交所" /> 北交所</label>
+          </div>
+        </div>
+
+        <div class="form-row three-col">
+          <div class="form-field">
+            <label>最低股价 (¥)</label>
+            <input id="scr-min-price" type="number" step="0.01" class="text-input" placeholder="不限" />
+          </div>
+          <div class="form-field">
+            <label>最高股价 (¥)</label>
+            <input id="scr-max-price" type="number" step="0.01" class="text-input" placeholder="不限" />
+          </div>
+          <div class="form-field">
+            <label>最小成交额 (亿元)</label>
+            <input id="scr-min-amount" type="number" step="0.1" class="text-input" placeholder="如 1.5" />
+          </div>
+        </div>
+
+        <div class="form-row three-col">
+          <div class="form-field">
+            <label>最小涨跌幅 (%)</label>
+            <input id="scr-min-pct" type="number" step="0.1" class="text-input" placeholder="如 -2" />
+          </div>
+          <div class="form-field">
+            <label>最大涨跌幅 (%)</label>
+            <input id="scr-max-pct" type="number" step="0.1" class="text-input" placeholder="如 9.5" />
+          </div>
+          <div class="form-field">
+            <label>最小量比</label>
+            <input id="scr-min-volratio" type="number" step="0.1" class="text-input" placeholder="如 1.2" />
+          </div>
+        </div>
+
+        <div class="form-row three-col">
+          <div class="form-field">
+            <label>RSI6 下限</label>
+            <input id="scr-min-rsi" type="number" step="1" class="text-input" placeholder="0~100" />
+          </div>
+          <div class="form-field">
+            <label>RSI6 上限</label>
+            <input id="scr-max-rsi" type="number" step="1" class="text-input" placeholder="如 35" />
+          </div>
+          <div class="form-field">
+            <label>均线 / MACD 形态</label>
+            <select id="scr-ma-trend" class="select-input full">
+              <option value="any">不限形态</option>
+              <option value="bullish">均线多头 (MA5 &gt; MA10 &gt; MA20)</option>
+              <option value="above_ma20">站上20日线 (现价 ≥ MA20)</option>
+              <option value="macd_bull">MACD 多头 (DIF &gt; DEA)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>短线信号最低评分 (-100 ~ +100)</label>
+            <input id="scr-min-score" type="number" step="1" class="text-input" placeholder="如 16" />
+          </div>
+          <div class="form-field">
+            <label>K线形态过滤</label>
+            <select id="scr-pattern" class="select-input full">
+              <option value="any">不限K线/量化形态</option>
+              <option value="minervini_sepa">Minervini 趋势模板 (SEPA)</option>
+              <option value="bollinger_squeeze">布林收口放量突破 (VCP)</option>
+              <option value="darvas_breakout">达瓦斯箱体放量突破</option>
+              <option value="wyckoff_lps">威科夫弹簧 / 缩量回踩 (LPS)</option>
+              <option value="macd_zero_cross">MACD 零轴上方金叉</option>
+              <option value="three_red_soldiers">三红兵 (连阳稳步推进)</option>
+              <option value="bullish_engulfing">阳包阴 (看涨吞没)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row three-col">
+          <div class="form-field">
+            <label>前 N 个交易日有涨停 (留空不限)</label>
+            <input id="scr-limitup-days" type="number" min="1" max="60" step="1" class="text-input" placeholder="如 10 或 15" />
+          </div>
+          <div class="form-field">
+            <label>近60日位置上限 % (低位过滤)</label>
+            <input id="scr-max-pos-pct" type="number" min="1" max="100" step="1" class="text-input" placeholder="如 50 (<=50%为低位)" />
+          </div>
+          <div class="form-field">
+            <label>名称 / 代码关键词 (可选)</label>
+            <input id="scr-keywords" type="text" class="text-input" placeholder="如 银行 / 688" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label>短线信号级别 (不选则全部)</label>
+          <div class="chip-check-group" id="scr-actions-group">
+            <label class="chip-check"><input type="checkbox" value="strong_buy" /> 强烈买入</label>
+            <label class="chip-check"><input type="checkbox" value="buy" /> 偏多买入</label>
+            <label class="chip-check"><input type="checkbox" value="neutral" /> 观望</label>
+            <label class="chip-check"><input type="checkbox" value="sell" /> 偏空卖出</label>
+            <label class="chip-check"><input type="checkbox" value="strong_sell" /> 强烈卖出</label>
+          </div>
+        </div>
+
+        <div class="form-row two-col">
+          <label class="checkbox-row">
+            <input id="scr-enabled" type="checkbox" checked />
+            <span>启用该选股器</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="scr-in-digest" type="checkbox" checked />
+            <span>纳入每日收盘简报自动执行</span>
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="screener-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存选股器</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Portfolio Management Modal -->
+  <div id="portfolio-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>组合与偏好管理</h3>
+        <button class="icon-close" data-close="portfolio-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="new-portfolio-form" class="form-row two-col" style="margin-bottom:12px;">
+          <input id="new-pf-name" type="text" class="text-input" placeholder="新组合名称（如：短线做T仓）" required />
+          <div class="btn-row">
+            <input id="new-pf-cash" type="number" step="100" min="0" value="100000" class="text-input" placeholder="初始现金" />
+            <button type="submit" class="btn btn-primary btn-sm" style="white-space:nowrap;">+ 新建</button>
+          </div>
+        </form>
+        <div class="sub-section-title">已有组合列表</div>
+        <ul id="portfolio-manage-list" class="alert-list"></ul>
+
+        <div class="sub-section-title" style="margin-top:16px;">显示、通知与测试偏好</div>
+        <div class="btn-row" style="flex-wrap:wrap;gap:8px;margin-top:8px;">
+          <button id="btn-privacy-toggle" type="button" class="btn btn-ghost" title="显示或隐藏当前总资产与总市值（同步生效于主页与每日简报）">
+            👁 市值: 显
+          </button>
+          <button id="btn-color-scheme" type="button" class="btn btn-ghost" title="切换红涨绿跌 / 绿涨红跌">
+            🎨 红涨绿跌
+          </button>
+          <button id="btn-sound-toggle" type="button" class="btn btn-ghost" title="开关预警提示音">
+            🔔 提示音: 开
+          </button>
+          <button id="btn-desktop-notify" type="button" class="btn btn-ghost" title="开启浏览器桌面通知">
+            🖥 桌面通知
+          </button>
+          <button id="btn-sim-toggle" type="button" class="btn btn-ghost" title="切换模拟波动模式，方便非交易时间测试预警">
+            ⚡ 模拟波动: 关
+          </button>
+          <button id="btn-lang-toggle" type="button" class="btn btn-ghost" title="Switch Language / 切换中英文界面">
+            🌐 语言: 中文
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Datasource Settings Modal -->
+  <div id="datasource-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>数据源配置与健康检查</h3>
+        <button class="icon-close" data-close="datasource-modal">&times;</button>
+      </div>
+      <form id="datasource-form" class="modal-body">
+        <div id="ds-health-box" class="digest-mini-grid" style="margin-bottom:8px;"></div>
+        <div class="form-row two-col">
+          <div class="form-field">
+            <label>实时快照优先级 (默认：腾讯 → 新浪 → 东财)</label>
+            <ul id="ds-quote-order-list" class="alert-list"></ul>
+          </div>
+          <div class="form-field">
+            <label>K线/分时优先级 (默认：腾讯 → 新浪 → 东财)</label>
+            <ul id="ds-kline-order-list" class="alert-list"></ul>
+          </div>
+        </div>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button type="button" id="btn-reset-ds-order" class="btn btn-ghost btn-xs">恢复推荐顺序</button>
+        </div>
+        <label class="checkbox-row">
+          <input id="ds-prefer-python" type="checkbox" />
+          <span>优先使用本地 Python 服务 (TDX板块/历史分时)，否则默认纯 JS 直连</span>
+        </label>
+        <div class="form-field">
+          <label>Python TDX 板块服务地址 (python/sector_tdx_service.py)</label>
+          <input id="ds-tdx-url" type="url" class="text-input" placeholder="http://127.0.0.1:5002" />
+        </div>
+        <div class="form-field">
+          <label>Python AKTools 地址</label>
+          <input id="ds-aktools-url" type="url" class="text-input" placeholder="http://127.0.0.1:8888" />
+        </div>
+        <div class="form-field">
+          <label>Tushare Token (可选，留空保持不改)</label>
+          <input id="ds-tushare-token" type="password" class="text-input" placeholder="可选：输入 Tushare Pro Token" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-test-ds" class="btn btn-ghost">刷新连通性检测</button>
+          <button type="submit" class="btn btn-primary">保存配置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
