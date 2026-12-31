@@ -1,18 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2026-12-31T18:54:00+08:00",
+  "updated_at": "2026-12-31T19:48:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成：行情监控、盘口增强与复盘工作流升级",
-      "bubble": "已修复非涨停误报并上线九转与做T收益",
-      "progress_note": "完成封板漏单误报修复、同板块换手与排序、TD9神奇九转及做T收益统计",
+      "status": "已完成开发：宏观监控误报漏报修复（待 Muse Review）",
+      "bubble": "已推送 gemini/monitoring-macro-alert-integrity，等待 Muse 验收",
+      "progress_note": "完成 B05/B06/I27/I28/I29 修复、单元测试与语法检查，已交由 Muse 做 diff review 与回归测试",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-macro-alert-integrity",
+      "title": "宏观监控误报漏报修复（B05/B06/I27/I28/I29）",
+      "status": "doing",
+      "assignee": "muse",
+      "workstream": "monitoring"
+    },
     {
       "id": "improve-monitoring",
       "title": "提升价格监控与提醒可靠性（涨停封单/封流比/撤单漏单与防误报）",
