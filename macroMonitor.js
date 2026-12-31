@@ -12,6 +12,21 @@ const { execFile } = require('child_process');
 const DATA_DIR = path.join(__dirname, 'data');
 const MACRO_CONFIG_FILE = path.join(DATA_DIR, 'macro-config.json');
 const MACRO_INCIDENTS_FILE = path.join(DATA_DIR, 'macro-incidents.json');
+const MACRO_DAILY_STATE_FILE = path.join(DATA_DIR, 'macro-daily-cross-state.json');
+
+const HISTORY_RETENTION_MS = 30 * 60 * 1000;
+const SPIKE_WINDOW_MS = 15 * 60 * 1000;
+const SPIKE_MIN_AGE_MS = 10 * 60 * 1000; // 参考点年龄至少 10 分钟才参与 15 分钟 spike 判定
+
+const MACRO_SOURCE_LABELS = {
+  tencent: '腾讯财经',
+  eastmoney: '东方财富',
+  akshare_em: 'AkShare(东财)',
+  yahoo: 'Yahoo',
+  sim: '模拟',
+  no_data: '无数据',
+  init: '初始化'
+};
 
 const DEFAULT_MACRO_ASSETS = [
   {
@@ -165,6 +180,23 @@ function isValidPositivePrice(v) {
   return typeof v === 'number' && Number.isFinite(v) && v > 0;
 }
 
+function formatMacroSource(rawSource) {
+  if (!rawSource) return '无数据';
+  const parts = String(rawSource)
+    .split('+')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '无数据';
+  return [...new Set(parts.map(s => MACRO_SOURCE_LABELS[s] || s))].join(' + ');
+}
+
+function resolveMacroSourcePayload(rawSource) {
+  const raw = rawSource || 'no_data';
+  const sourceLabel = formatMacroSource(raw);
+  const source = raw === 'no_data' || raw === 'sim' ? raw : sourceLabel;
+  return { source, sourceRaw: raw, sourceLabel };
+}
+
 const URGENT_NEWS_KEYWORDS = [
   '美联储', '降息', '加息', '央行', '证监会', '国务院', '发改委',
   '关税', '制裁', '原油', 'OPEC', '黄金', '芯片', '半导体', '人工智能',
@@ -177,6 +209,42 @@ function ensureDataDir() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 }
+
+function loadDailyCrossState() {
+  try {
+    if (!fs.existsSync(MACRO_DAILY_STATE_FILE)) return;
+    const parsed = JSON.parse(fs.readFileSync(MACRO_DAILY_STATE_FILE, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    for (const [assetId, entry] of Object.entries(parsed)) {
+      if (!assetId || !entry || typeof entry !== 'object') continue;
+      const activeDir = entry.activeDir === 'up' || entry.activeDir === 'down' ? entry.activeDir : null;
+      const prevClose = isValidPositivePrice(Number(entry.prevClose)) ? Number(entry.prevClose) : null;
+      dailyCrossStateMap.set(assetId, { activeDir, prevClose });
+    }
+  } catch {
+    // Non-fatal: start with empty in-memory crossing state
+  }
+}
+
+function saveDailyCrossState() {
+  try {
+    ensureDataDir();
+    const obj = {};
+    for (const [assetId, entry] of dailyCrossStateMap.entries()) {
+      obj[assetId] = {
+        activeDir: entry?.activeDir === 'up' || entry?.activeDir === 'down' ? entry.activeDir : null,
+        prevClose: isValidPositivePrice(entry?.prevClose) ? entry.prevClose : null
+      };
+    }
+    const tmpFile = `${MACRO_DAILY_STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), 'utf8');
+    fs.renameSync(tmpFile, MACRO_DAILY_STATE_FILE);
+  } catch {
+    // Non-fatal persistence failure
+  }
+}
+
+loadDailyCrossState();
 
 function sanitizeMacroAsset(a) {
   const secid = String(a?.secid || '').trim();
@@ -346,40 +414,48 @@ async function fetchTencentMacroQuotes(assets) {
       if (!body) continue;
 
       let price = 0;
-      let prevClose = 0;
+      let prevClose = null;
       let open = 0;
       let high = 0;
       let low = 0;
       let change = 0;
-      let changePct = 0;
+      let changePct = null;
 
       if (meta.kind === 'tilde') {
         const f = body.split('~');
         price = Number(f[3]) || 0;
-        prevClose = Number(f[4]) || price;
+        const rawPrevClose = Number(f[4]);
+        prevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
         open = Number(f[5]) || price;
         change = Number(f[31]) || 0;
-        changePct = Number(f[32]) || 0;
+        const hasChangePct = f[32] !== undefined && f[32] !== '' && Number.isFinite(Number(f[32]));
+        changePct = hasChangePct
+          ? Number(f[32])
+          : (prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : null);
         high = Number(f[33]) || price;
         low = Number(f[34]) || price;
       } else if (meta.kind === 'gz') {
         const f = body.split('~');
         price = Number(f[3]) || 0;
-        change = Number(f[4]) || 0;
-        changePct = Number(f[5]) || 0;
-        prevClose = Number((price - change).toFixed(2));
-        open = prevClose;
+        const hasChange = f[4] !== undefined && f[4] !== '' && Number.isFinite(Number(f[4]));
+        const hasChangePct = f[5] !== undefined && f[5] !== '' && Number.isFinite(Number(f[5]));
+        change = hasChange ? Number(f[4]) : 0;
+        changePct = hasChangePct ? Number(f[5]) : null;
+        const derivedPrevClose = hasChange ? Number((price - change).toFixed(2)) : NaN;
+        prevClose = isValidPositivePrice(derivedPrevClose) ? derivedPrevClose : null;
+        open = prevClose !== null ? prevClose : price;
         high = price;
         low = price;
       } else if (meta.kind === 'hf') {
         const f = body.split(',');
         price = Number(f[0]) || 0;
-        prevClose = Number(f[7]) || price;
+        const rawPrevClose = Number(f[7]);
+        prevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
         open = Number(f[8]) || price;
         high = Number(f[4]) || price;
         low = Number(f[5]) || price;
-        change = Number((price - prevClose).toFixed(2));
-        changePct = prevClose > 0 ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+        change = prevClose !== null ? Number((price - prevClose).toFixed(2)) : 0;
+        changePct = prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : null;
       }
 
       if (!isValidPositivePrice(price)) continue;
@@ -391,12 +467,12 @@ async function fetchTencentMacroQuotes(assets) {
         unit: asset.unit,
         pinned: asset.pinned !== false,
         price,
-        changePct: Number.isFinite(changePct) ? changePct : 0,
+        changePct: Number.isFinite(changePct) ? changePct : null,
         change: Number.isFinite(change) ? change : 0,
         high: isValidPositivePrice(high) ? high : price,
         low: isValidPositivePrice(low) ? low : price,
         open: isValidPositivePrice(open) ? open : price,
-        prevClose: isValidPositivePrice(prevClose) ? prevClose : price,
+        prevClose: isValidPositivePrice(prevClose) ? prevClose : null,
         source: 'tencent'
       });
     }
@@ -432,7 +508,8 @@ async function fetchEastmoneyMacroQuotes(assets) {
       if (!row || row.f2 === '-' || row.f2 === undefined) return null;
       const price = Number(row.f2);
       if (!isValidPositivePrice(price)) return null;
-      const changePct = Number(row.f3);
+      const hasChangePct = row.f3 !== null && row.f3 !== undefined && row.f3 !== '' && row.f3 !== '-';
+      const changePct = hasChangePct ? Number(row.f3) : NaN;
       const change = Number(row.f4);
       const high = Number(row.f15);
       const low = Number(row.f16);
@@ -446,12 +523,12 @@ async function fetchEastmoneyMacroQuotes(assets) {
         unit: asset.unit,
         pinned: asset.pinned !== false,
         price,
-        changePct: Number.isFinite(changePct) ? changePct : 0,
+        changePct: Number.isFinite(changePct) ? changePct : null,
         change: Number.isFinite(change) ? change : 0,
         high: isValidPositivePrice(high) ? high : price,
         low: isValidPositivePrice(low) ? low : price,
         open: isValidPositivePrice(open) ? open : price,
-        prevClose: isValidPositivePrice(prevClose) ? prevClose : price,
+        prevClose: isValidPositivePrice(prevClose) ? prevClose : null,
         source: 'eastmoney'
       };
     }).filter(Boolean);
@@ -556,8 +633,9 @@ async function fetchVixPanicIndex() {
     const price = Number(meta?.regularMarketPrice);
     if (!Number.isFinite(price) || price <= 0) return null;
     const closes = result?.indicators?.quote?.[0]?.close?.filter(v => Number.isFinite(v)) || [];
-    const prevClose = closes.length >= 2 ? Number(closes[closes.length - 2]) : Number(meta?.chartPreviousClose || price);
-    const changePct = prevClose > 0 ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : 0;
+    const rawPrevClose = closes.length >= 2 ? Number(closes[closes.length - 2]) : Number(meta?.chartPreviousClose);
+    const prevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
+    const changePct = prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : null;
     const panicLevel = price >= 30 ? '高度恐慌' : price >= 20 ? '警惕升温' : price >= 15 ? '正常波动' : '极度平静';
     return {
       id: 'VIX',
@@ -568,11 +646,11 @@ async function fetchVixPanicIndex() {
       pinned: true,
       price: Number(price.toFixed(2)),
       changePct,
-      change: Number((price - prevClose).toFixed(2)),
+      change: prevClose !== null ? Number((price - prevClose).toFixed(2)) : 0,
       high: Number(meta?.regularMarketDayHigh || price),
       low: Number(meta?.regularMarketDayLow || price),
       open: price,
-      prevClose: Number(prevClose.toFixed(2)),
+      prevClose: prevClose !== null ? Number(prevClose.toFixed(2)) : null,
       source: 'yahoo',
       panicLevel
     };
@@ -739,11 +817,21 @@ async function fetchBreakingNews() {
   return deduped.slice(0, 30);
 }
 
-let akshareGlobalCache = { map: null, fetchedAt: 0 };
+const AKSHARE_CACHE_TTL_MS = 120 * 1000; // 2分钟缓存（> 默认30s轮询），避免每轮spawn子进程
+const AKSHARE_BACKOFF_BASE_MS = 60 * 1000;
+const AKSHARE_BACKOFF_MAX_MS = 10 * 60 * 1000;
+let akshareGlobalCache = { map: null, fetchedAt: 0, retryAfter: 0, failCount: 0, inFlight: null };
 
 function fetchAkshareGlobalSpot() {
-  if (akshareGlobalCache.map && (Date.now() - akshareGlobalCache.fetchedAt) < 20000) {
+  const now = Date.now();
+  if (akshareGlobalCache.map && (now - akshareGlobalCache.fetchedAt) < AKSHARE_CACHE_TTL_MS) {
     return Promise.resolve(akshareGlobalCache.map);
+  }
+  if (now < akshareGlobalCache.retryAfter) {
+    return Promise.resolve(akshareGlobalCache.map || null);
+  }
+  if (akshareGlobalCache.inFlight) {
+    return akshareGlobalCache.inFlight;
   }
   const pyBin = path.join(__dirname, '.venv', 'bin', 'python');
   const script = `
@@ -764,18 +852,41 @@ for _, r in df.iterrows():
         }
 print(json.dumps(out))
 `;
-  return new Promise(resolve => {
+  const p = new Promise(resolve => {
+    const recordFailure = () => {
+      const failCount = akshareGlobalCache.failCount + 1;
+      const delay = Math.min(
+        AKSHARE_BACKOFF_MAX_MS,
+        AKSHARE_BACKOFF_BASE_MS * Math.pow(2, Math.min(failCount - 1, 4))
+      );
+      akshareGlobalCache = {
+        ...akshareGlobalCache,
+        failCount,
+        retryAfter: Date.now() + delay
+      };
+      resolve(akshareGlobalCache.map || null);
+    };
     execFile(pyBin, ['-c', script], { timeout: 7000 }, (err, stdout) => {
-      if (err || !stdout) return resolve(akshareGlobalCache.map || null);
+      if (err || !stdout) return recordFailure();
       try {
         const parsed = JSON.parse(stdout.trim());
-        akshareGlobalCache = { map: parsed, fetchedAt: Date.now() };
+        akshareGlobalCache = {
+          map: parsed,
+          fetchedAt: Date.now(),
+          retryAfter: 0,
+          failCount: 0,
+          inFlight: null
+        };
         resolve(parsed);
       } catch {
-        resolve(akshareGlobalCache.map || null);
+        recordFailure();
       }
     });
+  }).finally(() => {
+    akshareGlobalCache.inFlight = null;
   });
+  akshareGlobalCache.inFlight = p;
+  return p;
 }
 
 async function fetchMacroQuotesMerged(assets) {
@@ -818,7 +929,8 @@ async function fetchMacroQuotesMerged(assets) {
         const live = akMap[asset.id] || (secidCode ? akMap[secidCode] : null);
         if (live && isValidPositivePrice(Number(live.price))) {
           const price = Number(live.price);
-          const changePct = Number(live.changePct);
+          const hasChangePct = live.changePct !== null && live.changePct !== undefined && live.changePct !== '';
+          const changePct = hasChangePct ? Number(live.changePct) : NaN;
           const change = Number(live.change);
           const high = Number(live.high);
           const low = Number(live.low);
@@ -832,12 +944,12 @@ async function fetchMacroQuotesMerged(assets) {
             unit: asset.unit,
             pinned: asset.pinned !== false,
             price,
-            changePct: Number.isFinite(changePct) ? changePct : 0,
+            changePct: Number.isFinite(changePct) ? changePct : null,
             change: Number.isFinite(change) ? change : 0,
             high: isValidPositivePrice(high) ? high : price,
             low: isValidPositivePrice(low) ? low : price,
             open: isValidPositivePrice(open) ? open : price,
-            prevClose: isValidPositivePrice(prevClose) ? prevClose : price,
+            prevClose: isValidPositivePrice(prevClose) ? prevClose : null,
             source: 'akshare_em'
           });
         }
@@ -847,8 +959,8 @@ async function fetchMacroQuotesMerged(assets) {
 
   const quotes = assets.map(asset => quoteById.get(asset.id) || makeNoDataMacroQuote(asset));
   const liveSources = [...new Set(quotes.map(q => q.source).filter(s => s && s !== 'no_data'))];
-  const source = liveSources.length === 0 ? 'no_data' : liveSources.join('+');
-  return { quotes, source };
+  const rawSource = liveSources.length === 0 ? 'no_data' : liveSources.join('+');
+  return { quotes, ...resolveMacroSourcePayload(rawSource) };
 }
 
 async function pollMacroQuotes({ getDigestConfig } = {}) {
@@ -856,7 +968,7 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
   inFlightPoll = (async () => {
     const config = readMacroConfig();
     const assets = config.assets || DEFAULT_MACRO_ASSETS;
-    const { quotes: fetchedQuotes, source } = await fetchMacroQuotesMerged(assets);
+    const { quotes: fetchedQuotes, sourceRaw } = await fetchMacroQuotesMerged(assets);
     const quotes = [...fetchedQuotes];
 
     const now = Date.now();
@@ -904,8 +1016,9 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       latestNews = newsItems;
     }
 
+    let crossStateDirty = false;
     const enrichedQuotes = quotes.map(q => {
-      const cutoff30m = now - 30 * 60 * 1000;
+      const cutoff30m = now - HISTORY_RETENTION_MS;
       const prevHist = (historyMap.get(q.id) || []).filter(
         p => p && p.ts >= cutoff30m && isValidPositivePrice(p.price)
       );
@@ -920,10 +1033,11 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
         };
       }
 
-      // I27: 15-min rolling velocity using only valid prior samples strictly inside [now - 15m, now)
-      const cutoff15m = now - 15 * 60 * 1000;
+      // I28: 15-min rolling velocity using only valid prior samples aged [10m, 15m]
+      const cutoff15m = now - SPIKE_WINDOW_MS;
+      const maxRefTs = now - SPIKE_MIN_AGE_MS;
       const refPoint = prevHist.find(
-        p => p.ts >= cutoff15m && p.ts < now && isValidPositivePrice(p.price)
+        p => p.ts >= cutoff15m && p.ts <= maxRefTs && isValidPositivePrice(p.price)
       );
       const spike15mPct = refPoint
         ? Number((((q.price - refPoint.price) / refPoint.price) * 100).toFixed(2))
@@ -934,7 +1048,7 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
 
       const assetMeta = assets.find(a => a.id === q.id);
       const triggers = [];
-      if (Math.abs(spike15mPct) >= config.spikePctThreshold) {
+      if (refPoint && Math.abs(spike15mPct) >= config.spikePctThreshold) {
         triggers.push({
           ruleType: 'spike_15m',
           direction: spike15mPct >= 0 ? 'up' : 'down',
@@ -942,30 +1056,55 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
         });
       }
 
-      // I28: Edge/crossing trigger for daily_move so hovering above threshold doesn't re-fire every cooldown
+      // I29: Edge/crossing trigger for daily_move; missing prevClose never resets session state,
+      // and activeDir is committed only after cooldown passes so suppressed crossings retry later.
       const changePct = Number.isFinite(q.changePct) ? q.changePct : null;
+      let pendingDailyCross = null;
       if (changePct !== null) {
         const prevState = dailyCrossStateMap.get(q.id);
+        const hasValidPrevClose = isValidPositivePrice(q.prevClose);
+        const hasPrevValidClose = Boolean(prevState && isValidPositivePrice(prevState.prevClose));
         const sameSession = !prevState ||
-          !isValidPositivePrice(q.prevClose) ||
-          !isValidPositivePrice(prevState.prevClose) ||
-          prevState.prevClose === q.prevClose;
+          !hasValidPrevClose ||
+          !hasPrevValidClose ||
+          Math.abs(prevState.prevClose - q.prevClose) <= 1e-6;
         const prevActiveDir = sameSession && prevState ? prevState.activeDir : null;
+        const storedPrevClose = hasValidPrevClose
+          ? q.prevClose
+          : (hasPrevValidClose ? prevState.prevClose : null);
         const crossedDir = Math.abs(changePct) >= config.dailyPctThreshold
           ? (changePct >= 0 ? 'up' : 'down')
           : null;
 
         if (crossedDir !== null) {
           if (prevActiveDir !== crossedDir) {
+            pendingDailyCross = { crossedDir, prevActiveDir, storedPrevClose };
             triggers.push({
               ruleType: 'daily_move',
               direction: crossedDir,
               headline: `日内涨跌幅达 ${changePct >= 0 ? '+' : ''}${changePct}% (阈值 ±${config.dailyPctThreshold}%)`
             });
+          } else {
+            const nextState = { activeDir: crossedDir, prevClose: storedPrevClose };
+            if (
+              !prevState ||
+              prevState.activeDir !== nextState.activeDir ||
+              prevState.prevClose !== nextState.prevClose
+            ) {
+              dailyCrossStateMap.set(q.id, nextState);
+              crossStateDirty = true;
+            }
           }
-          dailyCrossStateMap.set(q.id, { activeDir: crossedDir, prevClose: q.prevClose });
         } else {
-          dailyCrossStateMap.set(q.id, { activeDir: null, prevClose: q.prevClose });
+          const nextState = { activeDir: null, prevClose: storedPrevClose };
+          if (
+            !prevState ||
+            prevState.activeDir !== nextState.activeDir ||
+            prevState.prevClose !== nextState.prevClose
+          ) {
+            dailyCrossStateMap.set(q.id, nextState);
+            crossStateDirty = true;
+          }
         }
       }
 
@@ -974,6 +1113,13 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
         const lastFired = cooldownMap.get(cdKey) || 0;
         if (now - lastFired >= cooldownMs) {
           cooldownMap.set(cdKey, now);
+          if (trig.ruleType === 'daily_move' && pendingDailyCross) {
+            dailyCrossStateMap.set(q.id, {
+              activeDir: pendingDailyCross.crossedDir,
+              prevClose: pendingDailyCross.storedPrevClose
+            });
+            crossStateDirty = true;
+          }
           const incident = {
             id: `inc-${now}-${q.id}-${trig.ruleType}`,
             assetId: q.id,
@@ -990,6 +1136,21 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
             triggeredAtLocal: nowLocal
           };
           newIncidents.push(incident);
+        } else if (trig.ruleType === 'daily_move' && pendingDailyCross) {
+          // Cooldown swallowed this crossing: keep prevActiveDir so it retries once cooldown expires
+          const prevState = dailyCrossStateMap.get(q.id);
+          const nextState = {
+            activeDir: pendingDailyCross.prevActiveDir,
+            prevClose: pendingDailyCross.storedPrevClose
+          };
+          if (
+            !prevState ||
+            prevState.activeDir !== nextState.activeDir ||
+            prevState.prevClose !== nextState.prevClose
+          ) {
+            dailyCrossStateMap.set(q.id, nextState);
+            crossStateDirty = true;
+          }
         }
       }
 
@@ -1003,6 +1164,10 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
         impactHint: defaultImpact
       };
     });
+
+    if (crossStateDirty) {
+      saveDailyCrossState();
+    }
 
     if (newIncidents.length > 0) {
       writeMacroIncidents([...newIncidents, ...existingIncidents]);
@@ -1018,7 +1183,7 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
 
     latestQuotes = enrichedQuotes;
     lastPollAt = nowIso;
-    lastSource = source;
+    lastSource = sourceRaw;
 
     return {
       config,
@@ -1028,7 +1193,7 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       incidents: readMacroIncidents(),
       newIncidents,
       lastPollAt,
-      source: lastSource
+      ...resolveMacroSourcePayload(lastSource)
     };
   })().finally(() => {
     inFlightPoll = null;
@@ -1044,7 +1209,7 @@ function getMacroState() {
     news: latestNews,
     incidents: readMacroIncidents(),
     lastPollAt,
-    source: lastSource
+    ...resolveMacroSourcePayload(lastSource)
   };
 }
 

@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "updated_at": "2026-12-31T19:48:00+08:00",
+  "updated_at": "2026-12-31T20:33:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成开发：宏观监控误报漏报修复（待 Muse Review）",
-      "bubble": "已推送 gemini/monitoring-macro-alert-integrity，等待 Muse 验收",
-      "progress_note": "完成 B05/B06/I27/I28/I29 修复、单元测试与语法检查，已交由 Muse 做 diff review 与回归测试",
+      "status": "已修复复审问题：宏观监控误报漏报（待 Muse 复测）",
+      "bubble": "已完成 spike 年龄下限/冷却补报/AkShare 退避及回归测试",
+      "progress_note": "已合入 macroMonitor.js 复审补丁（10-15m spike 参考点下限、prevClose 缺失不回退现价、daily 冷却吞掉后补报、AkShare 120s 缓存+指数退避+并发去重、穿越状态原子落盘、source 可读文案），并通过 node --check 与全套 mock 回归测试，等待 Muse 复测合入",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
@@ -15,7 +15,7 @@
   "tasks": [
     {
       "id": "monitoring-macro-alert-integrity",
-      "title": "宏观监控误报漏报修复（B05/B06/I27/I28/I29）",
+      "title": "宏观监控误报漏报修复（B05/B06/I27/I28/I29，待 Muse 复测）",
       "status": "doing",
       "assignee": "muse",
       "workstream": "monitoring"
