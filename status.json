@@ -1,18 +1,70 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T15:23:00+08:00",
+  "updated_at": "2027-01-01T15:30:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "B10已交付待审查（gemini/analytics-rsi-flat-and-portfolio-math）",
-      "bubble": "B10已交付待审查",
-      "progress_note": "已完成任务 #19 gemini/analytics-rsi-flat-and-portfolio-math（B10+I16+I17）：改动 signalEngine.js、strategyEngine.js、public/app.js、status.json。1）signalEngine.js 与 strategyEngine.js 中 RSI 双零（avgGain===0 && avgLoss===0）统一返回 50（原分别返回 100）。2）public/app.js 卖出成本改为按当前成本价扣减（单位成本不变，如买100@10卖50@12剩余成本仍10）；回滚/删除卖出按不改写已有单位成本处理，回滚买入按原买入金额扣减；编辑交易回滚原记录或应用新记录失败时均恢复快照、中止并 toast 提示。3）KPI 与资产配置在持仓无有效行情时回退成本价，并通过 tooltip 与（按成本）/含N只按成本标注。未改评分权重/数据结构/视觉。严格未运行任何 shell 命令、未 commit/push，未做语法与运行时实测，待劳拉审查与测试。三用例：用例1（RSI双零）：closes=[10,10,10,10,10,10,10,10]，signalEngine period=6 与 strategyEngine period=5 -> 期望有效输出均为 50（avgGain=avgLoss=0）；用例2（卖出成本与回滚失败）：a) 买100@10后卖50@12 -> 期望剩余50股、avgCost=10（cash+600若同步现金）；b) 买100@10、卖60@12（剩40股）后编辑原买入为买80@10 -> 期望回滚原买入失败、中止修改并提示错误、持仓仍40@10且交易列表不变；c) 买100@10后卖50@12，删除该卖出记录 -> 期望恢复100股、avgCost仍10；用例3（无行情回退成本价并标注）：持仓100@10、cash=5000，quotes[sym]缺失或source==='no_data' -> 期望marketValue=1000、totalAssets=6000、dayPnl=0、totalPnl=0，KPI卡片副标题显示“ · 含1只按成本”且悬停title提示股票名，资产配置图例该项标注“（按成本）”且卡片title提示。",
+      "status": "B07已交付待审查（gemini/analytics-no-sim-in-results）",
+      "bubble": "B07已交付待审查",
+      "progress_note": "已完成任务 #17 gemini/analytics-no-sim-in-results（B07）：改动 screenerEngine.js、digestEngine.js、sectorEngine.js、public/screenerDigest.js、public/sectorHeatmap.js、status.json。1）screenerEngine.js 移除 buildCandidateQuotes 中 stepSimQuote 补齐，排除 sim/no_data/无效价行情与 sim/no_data K线，needRs10 遇模拟/缺失沪指K线跳过，逐行补如实 source 与可选 klineSource，全断返回 source:'no_data'、scannedCount:0、matchedCount:0、results:[]。2）digestEngine.js 移除 stepSimQuote 回退，指数/持仓/自选/广度缺失或 sim 标 no_data 并排除市值盈亏计算，持仓行逐行补 source，全持仓无行情时 totalAssets/marketValue/dayPnl/totalPnl/收益率均为 null 且 source:'no_data'，Markdown 与前端卡片/空态如实展示 no_data。3）sectorEngine.js 移除 fetchSectorStocks 中 Math.random 兜底，全失败返回 source:'no_data'、stocks:[]，各实时源过滤无效价并逐行补 source；public/sectorHeatmap.js 将 no_data 文案改为 no_data（不再误标模拟行情/模拟）。未删模拟函数本身、未动 K线/分时缓存模拟回退、未改前端布局。严格未运行任何 shell 命令、未 commit/push，未做语法与运行时实测，待劳拉 mock 三源全断复测与审查。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-no-sim-in-results",
+      "title": "【Ada第一批1】B07 模拟/随机数据退出选股结果、简报盈亏与板块成分（缺失标 no_data 并排除计算，未运行 shell，待劳拉审查与 mock 复测）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "changes": [
+        "screenerEngine.js：isValidLiveQuote 校验；matchQuoteCriteria 排除 sim/no_data/非正价；buildCandidateQuotes 移除 stepSimQuote 补齐，追踪 missingSymbols，全缺失或 live.source==='sim' 时返回 universeSource:'no_data' 与空列表；runScreener 排除 sim/no_data 主周期/日线/沪指RS10 K线（非技术筛选保留有效实时行情但 score:null、action:'no_data'），结果行逐行补 source（及 klineSource），返回新增 missingCount。",
+        "digestEngine.js：引入 STOCK_MAP，新增 isValidLiveQuote/formatSignedMoney；generateDailyDigest 移除 stepSimQuote 回退，指数/持仓/自选/广度均排除 sim 与无效价；持仓行逐行补 source；缺失持仓排除出 marketValue/dayPnl/totalCost 计算；全部持仓缺失时 portfolioSummary.source='no_data' 且 totalAssets/marketValue/dayPnl/dayPnlPct/totalPnl/totalPnlPct 为 null（保留 cash）；部分缺失时 source='partial' 并记录 pricedHoldingsCount/missingHoldingsCount；buildDigestMarkdown 对 null/no_data 安全渲染 no_data 避免崩溃或误写 0/¥0.00。",
+        "sectorEngine.js：fetchSectorStocks 移除 SECTOR_FALLBACK_MEMBERS + Math.random() 兜底，全源失败或无有效价统一返回 source:'no_data'、stocks:[]；shenwan_tencent/eastmoney/sina/python_tdx 各分支过滤非正/无效价并逐行补 source。",
+        "public/screenerDigest.js：仅在已有展示位补缺失数量与 no_data 显示（选股 meta、简报指数卡、广度、持仓汇总卡、空选股器 chip）。",
+        "public/sectorHeatmap.js：仅在已有展示位修正 source==='no_data' 时不再误显示“模拟行情”/“模拟”，并显示 no_data。"
+      ],
+      "not_changed": [
+        "未删除 server.js 中 stepSimQuote/initSimQuote 等模拟函数本身",
+        "未动 K线/分时缓存及模拟回退（已有 source）",
+        "未改前端布局，仅在已有展示位呈现 no_data"
+      ],
+      "test_cases": [
+        {
+          "name": "mock 三源全断：screenerEngine.runScreener",
+          "input": "mock fetchLiveQuotesMultiSource 返回 { map: new Map(), source: 'sim' }（及 market_top 失败、stepSimQuote 即使传入也不得被调用）",
+          "expected": "source==='no_data'，scannedCount===0，missingCount===symbols.length，matchedCount===0，results===[]；stepSimQuote 调用次数为 0；部分行情成功时仅返回有效实时行，逐行 source 如实且不含 sim/no_data。",
+          "executed": false
+        },
+        {
+          "name": "mock 三源全断：digestEngine.generateDailyDigest",
+          "input": "mock fetchLiveQuotesMultiSource 返回 { map: new Map(), source: 'sim' }，Eastmoney 广度/板块失败，K线返回 source:'sim'，组合含持仓（如 100股@10，cash=5000）与自选",
+          "expected": "indices 全部 price/change/changePct/amountYi 为 null 且 source==='no_data'；holdings 每行 price/changePct/marketValue/pnl 为 null 且 source==='no_data'；portfolioSummary.source==='no_data'，totalAssets/marketValue/dayPnl/dayPnlPct/totalPnl/totalPnlPct 均为 null（cash=5000），missingHoldingsCount===1；breadth.source==='no_data'、sampleCount===0；watchlistSignals 逐行 source==='no_data'、action==='no_data'；markdown 不含抛错且指数/广度/盈亏/持仓均标 no_data。",
+          "executed": false
+        },
+        {
+          "name": "mock 部分缺失：digestEngine.generateDailyDigest",
+          "input": "组合含2只持仓，A 有 tencent 实时价（100股@10，现价12，昨收11），B 缺失",
+          "expected": "A 行 source==='tencent'、marketValue=1200、pnl=200；B 行 source==='no_data'、marketValue=null、pnl=null；portfolioSummary.source==='partial'、pricedHoldingsCount===1、missingHoldingsCount===1，汇总仅含 A（marketValue=1200、dayPnl=100、totalPnl=200），B 被排除计算。",
+          "executed": false
+        },
+        {
+          "name": "mock 三源全断：sectorEngine.fetchSectorStocks",
+          "input": "mock 申万腾讯/东财/新浪/TDX 全部失败，sectorCode='BK1036'",
+          "expected": "不再触发 Math.random() 假成分股，返回 { code:'BK1036', name:..., source:'no_data', stocks:[] }；有实时源成功时过滤 price<=0/NaN 行并逐行带真实 source（shenwan_tencent/eastmoney/sina/python_tdx）。",
+          "executed": false
+        },
+        {
+          "name": "前端已有展示位 no_data 呈现",
+          "input": "选股/简报/热力图收到 source==='no_data' 响应",
+          "expected": "选股 meta 显示“数据源 no_data”及缺失数；简报指数卡、广度、持仓汇总卡、空选股器 chip 显示 no_data；热力图与钻取状态文案显示 no_data 而非“模拟行情”/“模拟”。",
+          "executed": false
+        }
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell 命令（未执行 node 语法检查、单元测试或浏览器实测），未 commit/push，待劳拉审查与 mock 复测。"
+    },
     {
       "id": "analytics-rsi-flat-and-portfolio-math",
       "title": "【Ada第一批3】B10+I16+I17 RSI双零返50、卖出按成本扣减与回滚失败中止、KPI/资产配置无行情回退成本价并标注（未运行 shell，待劳拉审查与测试）",

@@ -440,8 +440,18 @@ function needsTechnicalEvaluation(criteria) {
   );
 }
 
+function isValidLiveQuote(quote) {
+  return Boolean(
+    quote &&
+    quote.source !== 'sim' &&
+    quote.source !== 'no_data' &&
+    Number.isFinite(Number(quote.price)) &&
+    Number(quote.price) > 0
+  );
+}
+
 function matchQuoteCriteria(quote, criteria) {
-  if (quote.isIndex) return false;
+  if (!isValidLiveQuote(quote) || quote.isIndex) return false;
   if (criteria.boards && criteria.boards.length > 0 && !criteria.boards.includes(quote.board)) {
     return false;
   }
@@ -450,12 +460,13 @@ function matchQuoteCriteria(quote, criteria) {
     const hay = `${quote.symbol} ${quote.code} ${quote.name}`.toLowerCase();
     if (!hay.includes(kw)) return false;
   }
-  if (criteria.minPrice !== null && quote.price < criteria.minPrice) return false;
-  if (criteria.maxPrice !== null && quote.price > criteria.maxPrice) return false;
-  if (criteria.minChangePct !== null && quote.changePct < criteria.minChangePct) return false;
-  if (criteria.maxChangePct !== null && quote.changePct > criteria.maxChangePct) return false;
+  const price = Number(quote.price);
+  if (criteria.minPrice !== null && price < criteria.minPrice) return false;
+  if (criteria.maxPrice !== null && price > criteria.maxPrice) return false;
+  if (criteria.minChangePct !== null && (!Number.isFinite(Number(quote.changePct)) || Number(quote.changePct) < criteria.minChangePct)) return false;
+  if (criteria.maxChangePct !== null && (!Number.isFinite(Number(quote.changePct)) || Number(quote.changePct) > criteria.maxChangePct)) return false;
 
-  const amountYi = (quote.amount || 0) / 1e8;
+  const amountYi = (Number(quote.amount) || 0) / 1e8;
   if (criteria.minAmountYi !== null && amountYi < criteria.minAmountYi) return false;
   return true;
 }
@@ -512,8 +523,9 @@ function matchTechnicalCriteria(analysis, quote, criteria) {
 }
 
 async function buildCandidateQuotes(screener, deps) {
-  const { portfolio, fetchLiveQuotesMultiSource, stepSimQuote } = deps;
+  const { portfolio, fetchLiveQuotesMultiSource } = deps;
   let candidateQuotes = [];
+  let missingSymbols = [];
   let universeSource = 'catalog';
 
   if (screener.universe === 'market_top') {
@@ -567,12 +579,31 @@ async function buildCandidateQuotes(screener, deps) {
     const symbols = [...symbolSet];
     if (symbols.length > 0) {
       const live = await fetchLiveQuotesMultiSource(symbols);
-      universeSource = live.source;
-      candidateQuotes = symbols.map(sym => live.map.get(sym) || stepSimQuote(sym));
+      const liveMap = live?.map instanceof Map ? live.map : new Map();
+      const liveSource = live?.source;
+      const validQuotes = [];
+      for (const sym of symbols) {
+        const q = liveMap.get(sym);
+        const resolvedSource = q?.source || (liveSource && liveSource !== 'sim' && liveSource !== 'no_data' ? liveSource : 'no_data');
+        if (!isValidLiveQuote(q) || resolvedSource === 'sim' || resolvedSource === 'no_data') {
+          missingSymbols.push(sym);
+          continue;
+        }
+        validQuotes.push(q.source ? q : { ...q, source: resolvedSource });
+      }
+      candidateQuotes = validQuotes;
+      if (candidateQuotes.length === 0) {
+        universeSource = 'no_data';
+      } else {
+        const rowSources = [...new Set(candidateQuotes.map(q => q.source))];
+        universeSource = rowSources.length === 1
+          ? rowSources[0]
+          : (liveSource && liveSource !== 'sim' && liveSource !== 'no_data' ? liveSource : 'mixed');
+      }
     }
   }
 
-  return { candidateQuotes, universeSource };
+  return { candidateQuotes, universeSource, missingSymbols };
 }
 
 async function runScreener(screener, deps) {
@@ -585,7 +616,7 @@ async function runScreener(screener, deps) {
   const criteria = screener.criteria || {};
   const period = screener.period || '101';
 
-  const { candidateQuotes, universeSource } = await buildCandidateQuotes(screener, deps);
+  const { candidateQuotes, universeSource, missingSymbols = [] } = await buildCandidateQuotes(screener, deps);
 
   const quotePassed = candidateQuotes.filter(q => matchQuoteCriteria(q, criteria));
   const checkTech = needsTechnicalEvaluation(criteria);
@@ -594,16 +625,21 @@ async function runScreener(screener, deps) {
   const needRs10 = criteria.minRs10Pct !== null && criteria.minRs10Pct !== undefined;
   const needDailyEval = needLimitUp || needMaxPos || needRs10;
 
-  let indexRet10Pct = 0;
+  let indexRet10Pct = null;
   if (needRs10) {
     try {
       const idxRes = await fetchKlineBars('sh000001', '101', 15);
       const ib = idxRes?.bars || [];
-      if (ib.length >= 11 && ib[ib.length - 11].close > 0) {
+      if (
+        idxRes?.source !== 'sim' &&
+        idxRes?.source !== 'no_data' &&
+        ib.length >= 11 &&
+        ib[ib.length - 11].close > 0
+      ) {
         indexRet10Pct = ((ib[ib.length - 1].close - ib[ib.length - 11].close) / ib[ib.length - 11].close) * 100;
       }
     } catch {
-      // Fallback 0
+      indexRet10Pct = null;
     }
   }
   const toAnalyze = quotePassed.slice(0, 80);
@@ -616,6 +652,7 @@ async function runScreener(screener, deps) {
       let analysis = null;
       let primaryBars = null;
       let primarySource = null;
+      let klineUnavailable = false;
       if (checkTech || results.length < 30) {
         try {
           const minNeed = criteria.pattern === 'minervini_sepa' ? 240 : 60;
@@ -625,12 +662,15 @@ async function runScreener(screener, deps) {
           const klineRes = await fetchKlineBars(quote.symbol, period, klineCount);
           primaryBars = klineRes.bars;
           primarySource = klineRes.source;
-          if (primarySource === 'sim' && universeSource !== 'sim' && checkTech) {
-            return;
+          if (primarySource === 'sim' || primarySource === 'no_data') {
+            if (checkTech) return;
+            klineUnavailable = true;
+          } else {
+            const micro = recordTickAndGetMicrostructure(quote);
+            analysis = analyzeShortTermSignals(primaryBars, micro);
           }
-          const micro = recordTickAndGetMicrostructure(quote);
-          analysis = analyzeShortTermSignals(primaryBars, micro);
         } catch {
+          if (checkTech) return;
           analysis = null;
         }
       }
@@ -651,7 +691,7 @@ async function runScreener(screener, deps) {
             dailyBars = dRes.bars;
             dailySource = dRes.source;
           }
-          if (dailySource === 'sim' && universeSource !== 'sim') {
+          if (dailySource === 'sim' || dailySource === 'no_data') {
             return;
           }
           if (needLimitUp) {
@@ -667,7 +707,8 @@ async function runScreener(screener, deps) {
             extraReasons.push(`近60日低位(${posInfo.posPct}%, 回撤${posInfo.drawdownFromHighPct}%)`);
           }
           if (needRs10) {
-            if (dailyBars.length < 11 || dailyBars[dailyBars.length - 11].close <= 0) return;
+            if (indexRet10Pct === null) return;
+            if (!Array.isArray(dailyBars) || dailyBars.length < 11 || dailyBars[dailyBars.length - 11].close <= 0) return;
             const stockRet10Pct = ((dailyBars[dailyBars.length - 1].close - dailyBars[dailyBars.length - 11].close) / dailyBars[dailyBars.length - 11].close) * 100;
             const rs10 = stockRet10Pct - indexRet10Pct;
             if (rs10 < criteria.minRs10Pct) return;
@@ -679,6 +720,9 @@ async function runScreener(screener, deps) {
       }
 
       const ind = analysis?.indicators || {};
+      const rowSource = (quote.source && quote.source !== 'sim' && quote.source !== 'no_data')
+        ? quote.source
+        : ((universeSource && universeSource !== 'sim') ? universeSource : 'no_data');
       results.push({
         symbol: quote.symbol,
         code: quote.code,
@@ -687,8 +731,8 @@ async function runScreener(screener, deps) {
         price: quote.price,
         changePct: quote.changePct,
         amountYi: Number(((quote.amount || 0) / 1e8).toFixed(2)),
-        score: analysis?.score ?? 0,
-        action: analysis?.action ?? '观望',
+        score: analysis?.score ?? (klineUnavailable ? null : 0),
+        action: analysis?.action ?? (klineUnavailable ? 'no_data' : '观望'),
         actionLevel: analysis?.actionLevel ?? 'neutral',
         rsi6: ind.rsi6 ?? null,
         volumeRatio: ind.volRatio ?? ind.volumeRatio ?? quote.marketVolumeRatio ?? null,
@@ -698,12 +742,19 @@ async function runScreener(screener, deps) {
         limitUpCount: limitUpInfo?.count ?? null,
         limitUpDaysAgo: limitUpInfo?.latestDaysAgo ?? null,
         pricePos60Pct: posInfo?.posPct ?? null,
-        reasons: [...extraReasons, ...(analysis?.reasons ?? [])]
+        reasons: [...extraReasons, ...(analysis?.reasons ?? [])],
+        source: rowSource,
+        ...(primarySource ? { klineSource: primarySource } : {})
       });
     }));
   }
 
-  results.sort((a, b) => (b.score - a.score) || (b.changePct - a.changePct));
+  results.sort((a, b) => {
+    const scoreDiff = (Number.isFinite(b.score) ? b.score : -Infinity) - (Number.isFinite(a.score) ? a.score : -Infinity);
+    if (scoreDiff !== 0 && !Number.isNaN(scoreDiff)) return scoreDiff;
+    const pctDiff = (Number.isFinite(b.changePct) ? b.changePct : -Infinity) - (Number.isFinite(a.changePct) ? a.changePct : -Infinity);
+    return Number.isNaN(pctDiff) ? 0 : pctDiff;
+  });
 
   return {
     screenerId: screener.id,
@@ -713,6 +764,7 @@ async function runScreener(screener, deps) {
     universe: screener.universe,
     source: universeSource,
     scannedCount: candidateQuotes.length,
+    missingCount: missingSymbols.length,
     matchedCount: results.length,
     runAt: new Date().toISOString(),
     results

@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { BUILTIN_STOCKS, normalizeSymbol } = require('./aShareCatalog');
+const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol } = require('./aShareCatalog');
 const { readScreeners, runScreener } = require('./screenerEngine');
 
 const DATA_DIR = path.join(__dirname, 'data');
@@ -154,20 +154,36 @@ async function fetchMarketBreadth(catalogQuotes) {
       source: 'eastmoney'
     };
   } catch {
+    const validCatalog = (catalogQuotes || []).filter(
+      q => isValidLiveQuote(q) && !q.isIndex && Number.isFinite(Number(q.changePct))
+    );
+    if (validCatalog.length === 0) {
+      return {
+        scope: '内置核心股池 (无可用行情)',
+        sampleCount: 0,
+        up: 0,
+        down: 0,
+        flat: 0,
+        limitUp: 0,
+        limitDown: 0,
+        sampleAmountYi: 0,
+        source: 'no_data'
+      };
+    }
     let up = 0;
     let down = 0;
     let flat = 0;
     let limitUp = 0;
     let limitDown = 0;
     let sampleAmountYi = 0;
-    for (const q of catalogQuotes) {
-      if (q.isIndex) continue;
-      sampleAmountYi += (q.amount || 0) / 1e8;
-      if (q.changePct > 0) up++;
-      else if (q.changePct < 0) down++;
+    for (const q of validCatalog) {
+      sampleAmountYi += (Number(q.amount) || 0) / 1e8;
+      const pct = Number(q.changePct);
+      if (pct > 0) up++;
+      else if (pct < 0) down++;
       else flat++;
-      if (q.changePct >= 9.8) limitUp++;
-      if (q.changePct <= -9.8) limitDown++;
+      if (pct >= 9.8) limitUp++;
+      if (pct <= -9.8) limitDown++;
     }
     return {
       scope: `内置核心股池 (${up + down + flat} 只样本)`,
@@ -183,14 +199,32 @@ async function fetchMarketBreadth(catalogQuotes) {
   }
 }
 
+function isValidLiveQuote(q) {
+  return Boolean(
+    q &&
+    q.source !== 'sim' &&
+    q.source !== 'no_data' &&
+    Number.isFinite(Number(q.price)) &&
+    Number(q.price) > 0
+  );
+}
+
 function formatSignPct(val) {
-  const n = Number(val) || 0;
+  if (val === null || val === undefined || val === '' || !Number.isFinite(Number(val))) return 'no_data';
+  const n = Number(val);
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
 function formatMoney(val) {
-  const n = Number(val) || 0;
+  if (val === null || val === undefined || val === '' || !Number.isFinite(Number(val))) return 'no_data';
+  const n = Number(val);
   return `¥${n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatSignedMoney(val) {
+  if (val === null || val === undefined || val === '' || !Number.isFinite(Number(val))) return 'no_data';
+  const n = Number(val);
+  return `${n >= 0 ? '+' : ''}${formatMoney(n)}`;
 }
 
 function buildDigestMarkdown(report) {
@@ -203,15 +237,24 @@ function buildDigestMarkdown(report) {
   lines.push('| 指数名称 | 最新点位 | 涨跌幅 | 成交额(亿) |');
   lines.push('| --- | ---: | ---: | ---: |');
   for (const idx of report.indices) {
-    lines.push(`| ${idx.name} (${idx.code}) | ${idx.price.toFixed(2)} | ${formatSignPct(idx.changePct)} | ${idx.amountYi.toFixed(1)} |`);
+    if (idx.source === 'no_data' || !Number.isFinite(Number(idx.price))) {
+      lines.push(`| ${idx.name} (${idx.code}) | no_data | no_data | no_data |`);
+    } else {
+      const amtText = Number.isFinite(Number(idx.amountYi)) ? Number(idx.amountYi).toFixed(1) : 'no_data';
+      lines.push(`| ${idx.name} (${idx.code}) | ${Number(idx.price).toFixed(2)} | ${formatSignPct(idx.changePct)} | ${amtText} |`);
+    }
   }
   lines.push('');
 
   lines.push('## 二、市场广度与板块热点');
   const b = report.breadth;
   lines.push(`- **样本范围**：${b.scope}`);
-  lines.push(`- **涨跌分布**：上涨 **${b.up}** 家 / 下跌 **${b.down}** 家 / 平盘 **${b.flat}** 家（大涨 ≥9.8%: ${b.limitUp} 家，大跌 ≤-9.8%: ${b.limitDown} 家）`);
-  lines.push(`- **样本合计成交额**：${b.sampleAmountYi} 亿元`);
+  if (b.source === 'no_data' || b.sampleCount === 0) {
+    lines.push('- **涨跌分布**：no_data');
+  } else {
+    lines.push(`- **涨跌分布**：上涨 **${b.up}** 家 / 下跌 **${b.down}** 家 / 平盘 **${b.flat}** 家（大涨 ≥9.8%: ${b.limitUp} 家，大跌 ≤-9.8%: ${b.limitDown} 家）`);
+    lines.push(`- **样本合计成交额**：${b.sampleAmountYi} 亿元`);
+  }
   if (report.sectors.topSectors.length > 0) {
     const topStr = report.sectors.topSectors.map(s => `${s.name} (${formatSignPct(s.changePct)})`).join('、');
     const botStr = report.sectors.bottomSectors.map(s => `${s.name} (${formatSignPct(s.changePct)})`).join('、');
@@ -223,26 +266,49 @@ function buildDigestMarkdown(report) {
   lines.push('## 三、持仓与自选股复盘');
   const p = report.portfolioSummary;
   const showMv = report.showTotalMarketValue !== false;
+  const missingHoldingsCount = Number(p.missingHoldingsCount) || 0;
   if (showMv) {
-    lines.push(`- **总资产**：${formatMoney(p.totalAssets)}（持仓市值 ${formatMoney(p.marketValue)}，可用现金 ${formatMoney(p.cash)}）`);
-    lines.push(`- **当日参考盈亏**：${p.dayPnl >= 0 ? '+' : ''}${formatMoney(p.dayPnl)} (${formatSignPct(p.dayPnlPct)})`);
-    lines.push(`- **累计浮动盈亏**：${p.totalPnl >= 0 ? '+' : ''}${formatMoney(p.totalPnl)} (${formatSignPct(p.totalPnlPct)})`);
+    if (p.source === 'no_data') {
+      lines.push(`- **总资产**：no_data（持仓市值 no_data，可用现金 ${formatMoney(p.cash)}；${missingHoldingsCount || p.holdings.length} 只持仓缺失行情，已排除计算）`);
+      lines.push('- **当日参考盈亏**：no_data');
+      lines.push('- **累计浮动盈亏**：no_data');
+    } else {
+      const missingNote = missingHoldingsCount > 0 ? `；另 ${missingHoldingsCount} 只缺失行情已排除` : '';
+      lines.push(`- **总资产**：${formatMoney(p.totalAssets)}（持仓市值 ${formatMoney(p.marketValue)}，可用现金 ${formatMoney(p.cash)}${missingNote}）`);
+      lines.push(`- **当日参考盈亏**：${p.dayPnl !== null && p.dayPnl !== undefined ? `${formatSignedMoney(p.dayPnl)} (${formatSignPct(p.dayPnlPct)})` : 'no_data'}`);
+      lines.push(`- **累计浮动盈亏**：${p.totalPnl !== null && p.totalPnl !== undefined ? `${formatSignedMoney(p.totalPnl)} (${formatSignPct(p.totalPnlPct)})` : 'no_data'}`);
+    }
   } else {
-    const posRatio = p.totalAssets > 0 ? ((p.marketValue / p.totalAssets) * 100).toFixed(1) : '0.0';
-    lines.push(`- **仓位占比**：${posRatio}%`);
-    lines.push(`- **当日参考收益率**：${formatSignPct(p.dayPnlPct)}`);
-    lines.push(`- **累计浮动收益率**：${formatSignPct(p.totalPnlPct)}`);
+    if (p.source === 'no_data') {
+      lines.push(`- **仓位占比**：no_data（${missingHoldingsCount || p.holdings.length} 只持仓缺失行情，已排除计算）`);
+      lines.push('- **当日参考收益率**：no_data');
+      lines.push('- **累计浮动收益率**：no_data');
+    } else {
+      const posRatio = Number.isFinite(Number(p.totalAssets)) && Number(p.totalAssets) > 0 && Number.isFinite(Number(p.marketValue))
+        ? `${((Number(p.marketValue) / Number(p.totalAssets)) * 100).toFixed(1)}%`
+        : 'no_data';
+      const missingNote = missingHoldingsCount > 0 ? `（不含 ${missingHoldingsCount} 只缺失行情持仓）` : '';
+      lines.push(`- **仓位占比**：${posRatio}${missingNote}`);
+      lines.push(`- **当日参考收益率**：${formatSignPct(p.dayPnlPct)}`);
+      lines.push(`- **累计浮动收益率**：${formatSignPct(p.totalPnlPct)}`);
+    }
   }
   if (p.holdings.length > 0) {
     lines.push('');
     lines.push('**持仓明细：**');
     for (const h of p.holdings) {
-      if (showMv) {
-        lines.push(`- ${h.name} (${h.code})：现价 ¥${h.price.toFixed(2)} (${formatSignPct(h.changePct)}) | 持仓 ${h.shares} 股 | 浮盈 ${h.pnl >= 0 ? '+' : ''}${formatMoney(h.pnl)}`);
+      if (h.source === 'no_data' || !Number.isFinite(Number(h.price))) {
+        if (showMv) {
+          lines.push(`- ${h.name} (${h.code})：现价 no_data | 持仓 ${h.shares} 股 | 浮盈 no_data [no_data]`);
+        } else {
+          lines.push(`- ${h.name} (${h.code})：现价 no_data | 浮动盈亏率 no_data [no_data]`);
+        }
+      } else if (showMv) {
+        lines.push(`- ${h.name} (${h.code})：现价 ¥${Number(h.price).toFixed(2)} (${formatSignPct(h.changePct)}) | 持仓 ${h.shares} 股 | 浮盈 ${formatSignedMoney(h.pnl)}`);
       } else {
-        const costTotal = (h.avgCost || 0) * (h.shares || 0);
-        const pnlPct = costTotal > 0 ? ((h.pnl / costTotal) * 100) : 0;
-        lines.push(`- ${h.name} (${h.code})：现价 ¥${h.price.toFixed(2)} (${formatSignPct(h.changePct)}) | 浮动盈亏率 ${formatSignPct(pnlPct)}`);
+        const costTotal = (Number(h.avgCost) || 0) * (Number(h.shares) || 0);
+        const pnlPct = costTotal > 0 && Number.isFinite(Number(h.pnl)) ? ((Number(h.pnl) / costTotal) * 100) : null;
+        lines.push(`- ${h.name} (${h.code})：现价 ¥${Number(h.price).toFixed(2)} (${formatSignPct(h.changePct)}) | 浮动盈亏率 ${formatSignPct(pnlPct)}`);
       }
     }
   }
@@ -250,7 +316,12 @@ function buildDigestMarkdown(report) {
     lines.push('');
     lines.push('**自选股短线信号：**');
     for (const w of report.watchlistSignals) {
-      lines.push(`- ${w.name} (${w.code})：¥${w.price.toFixed(2)} (${formatSignPct(w.changePct)}) | 信号：**${w.action}** (评分 ${w.score}, RSI6 ${w.rsi6 ?? '--'})`);
+      if (w.source === 'no_data' || !Number.isFinite(Number(w.price))) {
+        lines.push(`- ${w.name} (${w.code})：现价 no_data | 信号：**no_data**`);
+      } else {
+        const sigText = w.action === 'no_data' ? '**no_data**' : `**${w.action}** (评分 ${w.score ?? '--'}, RSI6 ${w.rsi6 ?? '--'})`;
+        lines.push(`- ${w.name} (${w.code})：¥${Number(w.price).toFixed(2)} (${formatSignPct(w.changePct)}) | 信号：${sigText}`);
+      }
     }
   }
   lines.push('');
@@ -276,15 +347,19 @@ function buildDigestMarkdown(report) {
       lines.push('');
     }
     for (const sr of report.screenerResults) {
-      lines.push(`### 🔍 ${sr.screenerName}（命中 ${sr.matchedCount} 只 / 扫描 ${sr.scannedCount} 只）`);
+      const srcTag = sr.source === 'no_data' ? ' · 数据源 no_data' : '';
+      lines.push(`### 🔍 ${sr.screenerName}（命中 ${sr.matchedCount} 只 / 扫描 ${sr.scannedCount} 只${srcTag}）`);
       if (sr.description) lines.push(`> ${sr.description}`);
-      if (sr.results.length === 0) {
+      if (sr.source === 'no_data') {
+        lines.push('- 数据源不可用 (no_data)，未产出有效选股结果。');
+      } else if (sr.results.length === 0) {
         lines.push('- 今日无符合条件的标的。');
       } else {
         lines.push('| 代码 | 名称 | 板块 | 现价 | 涨跌幅 | 信号 | RSI6 | 量比 |');
         lines.push('| --- | --- | --- | ---: | ---: | --- | ---: | ---: |');
         for (const r of sr.results.slice(0, 12)) {
-          lines.push(`| ${r.code} | ${r.name} | ${r.board} | ${r.price.toFixed(2)} | ${formatSignPct(r.changePct)} | ${r.action}(${r.score}) | ${r.rsi6 ?? '--'} | ${r.volumeRatio ?? '--'} |`);
+          const priceStr = Number.isFinite(Number(r.price)) ? Number(r.price).toFixed(2) : 'no_data';
+          lines.push(`| ${r.code} | ${r.name} | ${r.board} | ${priceStr} | ${formatSignPct(r.changePct)} | ${r.action}(${r.score ?? '--'}) | ${r.rsi6 ?? '--'} | ${r.volumeRatio ?? '--'} |`);
         }
       }
       lines.push('');
@@ -374,7 +449,6 @@ async function generateDailyDigest(deps, trigger = 'manual') {
     readPortfolio,
     fetchLiveQuotesMultiSource,
     fetchKlineBars,
-    stepSimQuote,
     recordTickAndGetMicrostructure,
     analyzeShortTermSignals
   } = deps;
@@ -390,86 +464,197 @@ async function generateDailyDigest(deps, trigger = 'manual') {
   const allSyms = [...new Set([...INDEX_SYMBOLS, ...holdingSyms, ...watchSyms, ...catalogNonIndex.slice(0, 30)])];
 
   const live = await fetchLiveQuotesMultiSource(allSyms);
-  const getQ = sym => live.map.get(sym) || stepSimQuote(sym);
+  const liveMap = live?.map instanceof Map ? live.map : new Map();
+  const liveSource = live?.source;
+  const getLiveQ = sym => {
+    const q = liveMap.get(sym);
+    if (!isValidLiveQuote(q)) return null;
+    const resolvedSource = q.source || (liveSource && liveSource !== 'sim' && liveSource !== 'no_data' ? liveSource : 'no_data');
+    if (resolvedSource === 'sim' || resolvedSource === 'no_data') return null;
+    return q.source ? q : { ...q, source: resolvedSource };
+  };
 
   const indices = INDEX_SYMBOLS.map(sym => {
-    const q = getQ(sym);
+    const q = getLiveQ(sym);
+    if (!q) {
+      const meta = STOCK_MAP.get(sym);
+      return {
+        symbol: sym,
+        code: sym.slice(2),
+        name: meta?.name || sym,
+        price: null,
+        change: null,
+        changePct: null,
+        amountYi: null,
+        source: 'no_data'
+      };
+    }
+    const amt = Number(q.amount);
     return {
       symbol: sym,
-      code: q.code,
-      name: q.name,
-      price: q.price,
-      change: q.change,
-      changePct: q.changePct,
-      amountYi: Number(((q.amount || 0) / 1e8).toFixed(1)),
+      code: q.code || sym.slice(2),
+      name: q.name || STOCK_MAP.get(sym)?.name || sym,
+      price: Number(q.price),
+      change: Number.isFinite(Number(q.change)) ? Number(q.change) : null,
+      changePct: Number.isFinite(Number(q.changePct)) ? Number(q.changePct) : null,
+      amountYi: Number.isFinite(amt) ? Number((amt / 1e8).toFixed(1)) : null,
       source: q.source
     };
   });
 
-  // Portfolio summary
-  let marketValue = 0;
-  let dayPnl = 0;
-  let totalCost = 0;
-  const holdingsSummary = (portfolio.holdings || []).map(h => {
+  // Portfolio summary (exclude holdings without valid live quote)
+  let marketValueSum = 0;
+  let dayPnlSum = 0;
+  let prevMarketValueSum = 0;
+  let totalCostSum = 0;
+  let pricedHoldingsCount = 0;
+  let dayPricedCount = 0;
+  let missingHoldingsCount = 0;
+  const holdingsList = portfolio.holdings || [];
+
+  const holdingsSummary = holdingsList.map(h => {
     const sym = normalizeSymbol(h.symbol);
-    const q = getQ(sym);
-    const mv = q.price * h.shares;
-    const cost = h.avgCost * h.shares;
+    const q = sym ? getLiveQ(sym) : null;
+    const shares = Number(h.shares) || 0;
+    const avgCost = Number(h.avgCost) || 0;
+    if (!q) {
+      missingHoldingsCount += 1;
+      return {
+        symbol: sym || h.symbol,
+        code: sym ? sym.slice(2) : String(h.symbol || ''),
+        name: h.name || STOCK_MAP.get(sym)?.name || h.symbol,
+        shares,
+        avgCost,
+        price: null,
+        changePct: null,
+        marketValue: null,
+        pnl: null,
+        source: 'no_data'
+      };
+    }
+    const price = Number(q.price);
+    const mv = price * shares;
+    const cost = avgCost * shares;
     const pnl = mv - cost;
-    const dPnl = (q.price - q.prevClose) * h.shares;
-    marketValue += mv;
-    dayPnl += dPnl;
-    totalCost += cost;
+    const prevClose = Number(q.prevClose);
+    const hasPrevClose = Number.isFinite(prevClose) && prevClose > 0;
+    pricedHoldingsCount += 1;
+    marketValueSum += mv;
+    totalCostSum += cost;
+    if (hasPrevClose) {
+      dayPnlSum += (price - prevClose) * shares;
+      prevMarketValueSum += prevClose * shares;
+      dayPricedCount += 1;
+    }
     return {
       symbol: sym,
-      code: q.code,
+      code: q.code || sym.slice(2),
       name: q.name || h.name,
-      shares: h.shares,
-      avgCost: h.avgCost,
-      price: q.price,
-      changePct: q.changePct,
+      shares,
+      avgCost,
+      price,
+      changePct: Number.isFinite(Number(q.changePct)) ? Number(q.changePct) : null,
       marketValue: Number(mv.toFixed(2)),
-      pnl: Number(pnl.toFixed(2))
+      pnl: Number(pnl.toFixed(2)),
+      source: q.source
     };
   });
 
   const cash = Number(portfolio.cash) || 0;
-  const totalAssets = cash + marketValue;
-  const prevMarketValue = marketValue - dayPnl;
-  const dayPnlPct = prevMarketValue > 0 ? Number(((dayPnl / prevMarketValue) * 100).toFixed(2)) : 0;
-  const totalPnl = marketValue - totalCost;
-  const totalPnlPct = totalCost > 0 ? Number(((totalPnl / totalCost) * 100).toFixed(2)) : 0;
+  let totalAssets = null;
+  let marketValue = null;
+  let dayPnl = null;
+  let dayPnlPct = null;
+  let totalPnl = null;
+  let totalPnlPct = null;
+  let portfolioSource = 'no_data';
+
+  if (holdingsList.length === 0) {
+    marketValue = 0;
+    totalAssets = Number(cash.toFixed(2));
+    dayPnl = 0;
+    dayPnlPct = 0;
+    totalPnl = 0;
+    totalPnlPct = 0;
+    portfolioSource = 'empty';
+  } else if (pricedHoldingsCount > 0) {
+    marketValue = Number(marketValueSum.toFixed(2));
+    totalAssets = Number((cash + marketValueSum).toFixed(2));
+    const hasDayPnl = dayPricedCount > 0 && prevMarketValueSum > 0;
+    dayPnl = hasDayPnl ? Number(dayPnlSum.toFixed(2)) : null;
+    dayPnlPct = hasDayPnl ? Number(((dayPnlSum / prevMarketValueSum) * 100).toFixed(2)) : null;
+    totalPnl = Number((marketValueSum - totalCostSum).toFixed(2));
+    totalPnlPct = totalCostSum > 0 ? Number(((totalPnl / totalCostSum) * 100).toFixed(2)) : 0;
+    const pricedSources = [...new Set(holdingsSummary.filter(h => h.source !== 'no_data').map(h => h.source))];
+    portfolioSource = missingHoldingsCount > 0
+      ? 'partial'
+      : (pricedSources.length === 1 ? pricedSources[0] : 'mixed');
+  }
 
   // Watchlist signals
   const watchlistSignals = [];
   for (const sym of watchSyms.slice(0, 20)) {
-    const q = getQ(sym);
-    try {
-      const { bars } = await fetchKlineBars(sym, '101', 60);
-      const micro = recordTickAndGetMicrostructure(q);
-      const analysis = analyzeShortTermSignals(bars, micro);
+    const q = getLiveQ(sym);
+    if (!q) {
+      const meta = STOCK_MAP.get(sym);
       watchlistSignals.push({
         symbol: sym,
-        code: q.code,
+        code: sym.slice(2),
+        name: meta?.name || sym,
+        price: null,
+        changePct: null,
+        score: null,
+        action: 'no_data',
+        actionLevel: 'neutral',
+        rsi6: null,
+        source: 'no_data'
+      });
+      continue;
+    }
+    try {
+      const klineRes = await fetchKlineBars(sym, '101', 60);
+      if (klineRes?.source === 'sim' || klineRes?.source === 'no_data') {
+        watchlistSignals.push({
+          symbol: sym,
+          code: q.code || sym.slice(2),
+          name: q.name,
+          price: q.price,
+          changePct: q.changePct,
+          score: null,
+          action: 'no_data',
+          actionLevel: 'neutral',
+          rsi6: null,
+          source: q.source,
+          klineSource: klineRes.source
+        });
+        continue;
+      }
+      const micro = recordTickAndGetMicrostructure(q);
+      const analysis = analyzeShortTermSignals(klineRes.bars, micro);
+      watchlistSignals.push({
+        symbol: sym,
+        code: q.code || sym.slice(2),
         name: q.name,
         price: q.price,
         changePct: q.changePct,
         score: analysis.score,
         action: analysis.action,
         actionLevel: analysis.actionLevel,
-        rsi6: analysis.indicators?.rsi6 ?? null
+        rsi6: analysis.indicators?.rsi6 ?? null,
+        source: q.source
       });
     } catch {
       watchlistSignals.push({
         symbol: sym,
-        code: q.code,
+        code: q.code || sym.slice(2),
         name: q.name,
         price: q.price,
         changePct: q.changePct,
-        score: 0,
-        action: '观望',
+        score: null,
+        action: 'no_data',
         actionLevel: 'neutral',
-        rsi6: null
+        rsi6: null,
+        source: q.source
       });
     }
   }
@@ -481,7 +666,7 @@ async function generateDailyDigest(deps, trigger = 'manual') {
   } catch {
     // Offline fallback
   }
-  const catalogQuotes = catalogNonIndex.slice(0, 30).map(getQ);
+  const catalogQuotes = catalogNonIndex.slice(0, 30).map(getLiveQ).filter(Boolean);
   const breadth = await fetchMarketBreadth(catalogQuotes);
 
   // Run enabled screeners included in digest
@@ -503,13 +688,16 @@ async function generateDailyDigest(deps, trigger = 'manual') {
     breadth,
     sectors,
     portfolioSummary: {
-      totalAssets: Number(totalAssets.toFixed(2)),
-      marketValue: Number(marketValue.toFixed(2)),
+      totalAssets,
+      marketValue,
       cash: Number(cash.toFixed(2)),
-      dayPnl: Number(dayPnl.toFixed(2)),
+      dayPnl,
       dayPnlPct,
-      totalPnl: Number(totalPnl.toFixed(2)),
+      totalPnl,
       totalPnlPct,
+      source: portfolioSource,
+      pricedHoldingsCount,
+      missingHoldingsCount,
       holdings: holdingsSummary
     },
     watchlistSignals,

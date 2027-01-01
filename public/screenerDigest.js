@@ -449,9 +449,10 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     showToast('选股中...', `正在扫描「${scr.name}」`, 'info');
     try {
       const res = await api(`/api/screeners/${encodeURIComponent(id)}/run`, { method: 'POST', body: '{}' });
+      const missingNote = res.missingCount > 0 ? ` · 缺失 ${res.missingCount} 只` : '';
       renderScreenerResults(
         `选股结果：${res.screenerName}`,
-        `扫描 ${res.scannedCount} 只 · 命中 ${res.matchedCount} 只 · 数据源 ${res.source}`,
+        `扫描 ${res.scannedCount} 只 · 命中 ${res.matchedCount} 只${missingNote} · 数据源 ${res.source}`,
         res.results,
         res.period || scr.period || '101'
       );
@@ -593,17 +594,20 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       : '';
     els.viewerTitle.textContent = `${report.date} 市场复盘简报 (${report.generatedAtLocal}${deliveryNote})`;
 
-    const idxHtml = (report.indices || []).map(idx => `
+    const idxHtml = (report.indices || []).map(idx => {
+      const noData = idx.source === 'no_data' || !isFiniteNum(idx.price);
+      return `
       <div class="digest-mini-card">
-        <div class="muted" style="font-size:11px;">${esc(idx.name || '—')} (${esc(idx.code || '—')})</div>
-        <div class="mono ${pctClass(idx.changePct)}" style="font-size:16px;font-weight:700;margin:2px 0;">
-          ${fmtNum(idx.price)}
+        <div class="muted" style="font-size:11px;">${esc(idx.name || '—')} (${esc(idx.code || '—')})${noData ? ' · no_data' : ''}</div>
+        <div class="mono ${noData ? 'flat-text' : pctClass(idx.changePct)}" style="font-size:16px;font-weight:700;margin:2px 0;">
+          ${noData ? 'no_data' : fmtNum(idx.price)}
         </div>
-        <div class="mono ${pctClass(idx.changePct)}" style="font-size:12px;">
-          ${fmtPct(idx.changePct)} · ${idx.amountYi ?? '—'}亿
+        <div class="mono ${noData ? 'flat-text' : pctClass(idx.changePct)}" style="font-size:12px;">
+          ${noData ? 'no_data' : `${fmtPct(idx.changePct)} · ${idx.amountYi ?? '—'}亿`}
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     const b = report.breadth || {};
     const totalB = Math.max(1, (b.up || 0) + (b.flat || 0) + (b.down || 0));
@@ -682,7 +686,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     const emptyScrHtml = emptyScreeners.length > 0 ? `
       <div class="digest-empty-screeners">
         <span class="muted">今日无命中：</span>
-        ${emptyScreeners.map(sr => `<span class="digest-empty-chip">🔍 ${esc(sr.screenerName)} <span class="mono">0/${sr.scannedCount}</span></span>`).join('')}
+        ${emptyScreeners.map(sr => `<span class="digest-empty-chip">🔍 ${esc(sr.screenerName)} <span class="mono">0/${sr.scannedCount}${sr.source === 'no_data' ? ' · no_data' : ''}</span></span>`).join('')}
       </div>
     ` : '';
 
@@ -693,15 +697,19 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       </div>
       <div class="digest-section">
         <h4>二、市场广度${hasSectors ? '与板块热点' : ''}</h4>
-        <div style="font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
-          <span><span class="muted">${esc(b.scope || '')}：</span>上涨 <strong class="up-text">${b.up ?? 0}</strong> 家 / 下跌 <strong class="down-text">${b.down ?? 0}</strong> 家 / 平盘 <strong>${b.flat ?? 0}</strong> 家</span>
-          <span class="muted">大涨≥9.8%: ${b.limitUp ?? 0} · 大跌≤-9.8%: ${b.limitDown ?? 0}</span>
-        </div>
-        <div class="breadth-bar" title="涨 ${upPctB}% / 平 ${flatPctB}% / 跌 ${downPctB}%">
-          <div class="breadth-seg-up" style="width:${upPctB}%"></div>
-          <div class="breadth-seg-flat" style="width:${flatPctB}%"></div>
-          <div class="breadth-seg-down" style="width:${downPctB}%"></div>
-        </div>
+        ${b.source === 'no_data' || b.sampleCount === 0 ? `
+          <div style="font-size:12px;"><span class="muted">${esc(b.scope || '')}：</span><strong class="flat-text">no_data</strong></div>
+        ` : `
+          <div style="font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <span><span class="muted">${esc(b.scope || '')}：</span>上涨 <strong class="up-text">${b.up ?? 0}</strong> 家 / 下跌 <strong class="down-text">${b.down ?? 0}</strong> 家 / 平盘 <strong>${b.flat ?? 0}</strong> 家</span>
+            <span class="muted">大涨≥9.8%: ${b.limitUp ?? 0} · 大跌≤-9.8%: ${b.limitDown ?? 0}</span>
+          </div>
+          <div class="breadth-bar" title="涨 ${upPctB}% / 平 ${flatPctB}% / 跌 ${downPctB}%">
+            <div class="breadth-seg-up" style="width:${upPctB}%"></div>
+            <div class="breadth-seg-flat" style="width:${flatPctB}%"></div>
+            <div class="breadth-seg-down" style="width:${downPctB}%"></div>
+          </div>
+        `}
         ${hasSectors ? `
           <div class="digest-sector-cols">
             <div>
@@ -719,13 +727,13 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         <h4>三、持仓账户当日表现</h4>
         <div class="digest-mini-grid">
           ${(getShowMarketValue ? getShowMarketValue() : true) && report.showTotalMarketValue !== false ? `
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">总资产</div><div class="mono" style="font-weight:700;">${fmtMoney(p.totalAssets)}</div></div>
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考盈亏</div><div class="mono ${pctClass(p.dayPnl)}" style="font-weight:700;">${isFiniteNum(p.dayPnl) && Number(p.dayPnl) >= 0 ? '+' : ''}${fmtMoney(p.dayPnl)} (${fmtPct(p.dayPnlPct)})</div></div>
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动盈亏</div><div class="mono ${pctClass(p.totalPnl)}" style="font-weight:700;">${isFiniteNum(p.totalPnl) && Number(p.totalPnl) >= 0 ? '+' : ''}${fmtMoney(p.totalPnl)} (${fmtPct(p.totalPnlPct)})</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">总资产${p.missingHoldingsCount > 0 ? ` (缺${p.missingHoldingsCount}只)` : ''}</div><div class="mono" style="font-weight:700;">${p.source === 'no_data' ? 'no_data' : fmtMoney(p.totalAssets)}</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考盈亏</div><div class="mono ${p.dayPnl == null ? 'flat-text' : pctClass(p.dayPnl)}" style="font-weight:700;">${p.dayPnl == null ? 'no_data' : `${isFiniteNum(p.dayPnl) && Number(p.dayPnl) >= 0 ? '+' : ''}${fmtMoney(p.dayPnl)} (${fmtPct(p.dayPnlPct)})`}</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动盈亏</div><div class="mono ${p.totalPnl == null ? 'flat-text' : pctClass(p.totalPnl)}" style="font-weight:700;">${p.totalPnl == null ? 'no_data' : `${isFiniteNum(p.totalPnl) && Number(p.totalPnl) >= 0 ? '+' : ''}${fmtMoney(p.totalPnl)} (${fmtPct(p.totalPnlPct)})`}</div></div>
           ` : `
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">仓位占比</div><div class="mono" style="font-weight:700;">${isFiniteNum(p.totalAssets) && Number(p.totalAssets) > 0 && isFiniteNum(p.marketValue) ? `${((Number(p.marketValue) / Number(p.totalAssets)) * 100).toFixed(1)}%` : '—'}</div></div>
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考收益率</div><div class="mono ${pctClass(p.dayPnlPct)}" style="font-weight:700;">${fmtPct(p.dayPnlPct)}</div></div>
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动收益率</div><div class="mono ${pctClass(p.totalPnlPct)}" style="font-weight:700;">${fmtPct(p.totalPnlPct)}</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">仓位占比${p.missingHoldingsCount > 0 ? ` (缺${p.missingHoldingsCount}只)` : ''}</div><div class="mono" style="font-weight:700;">${p.source === 'no_data' ? 'no_data' : (isFiniteNum(p.totalAssets) && Number(p.totalAssets) > 0 && isFiniteNum(p.marketValue) ? `${((Number(p.marketValue) / Number(p.totalAssets)) * 100).toFixed(1)}%` : '—')}</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考收益率</div><div class="mono ${p.dayPnlPct == null ? 'flat-text' : pctClass(p.dayPnlPct)}" style="font-weight:700;">${p.dayPnlPct == null ? 'no_data' : fmtPct(p.dayPnlPct)}</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动收益率</div><div class="mono ${p.totalPnlPct == null ? 'flat-text' : pctClass(p.totalPnlPct)}" style="font-weight:700;">${p.totalPnlPct == null ? 'no_data' : fmtPct(p.totalPnlPct)}</div></div>
           `}
         </div>
       </div>

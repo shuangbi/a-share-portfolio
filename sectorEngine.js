@@ -600,7 +600,7 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
         : await fetchTencentQuoteMap(syms);
       const stocks = syms
         .map(sym => qMap.get(sym))
-        .filter(Boolean)
+        .filter(q => q && Number.isFinite(Number(q.price)) && Number(q.price) > 0)
         .map(q => ({
           symbol: q.symbol,
           code: q.code,
@@ -610,7 +610,8 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
           changePct: q.changePct,
           turnoverPct: q.turnoverPct,
           floatCapYi: q.floatCapYi,
-          amountYi: q.amountYi
+          amountYi: q.amountYi,
+          source: 'shenwan_tencent'
         }))
         .sort((a, b) => b.changePct - a.changePct)
         .slice(0, 30);
@@ -626,23 +627,28 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
       const json = await fetchJsonWithTimeout(url, { headers: EM_HEADERS }, 3800);
       const diff = json?.data?.diff || [];
       if (diff.length > 0) {
-        const stocks = diff.map(item => {
-          const code = String(item.f12 || '');
-          const symbol = normalizeSymbol(code) || (item.f13 === 1 ? `sh${code}` : `sz${code}`);
-          const boardInfo = getBoardInfo(symbol);
-          return {
-            symbol,
-            code,
-            name: item.f14 || code,
-            board: boardInfo.board,
-            price: Number((Number(item.f2) || 0).toFixed(2)),
-            changePct: Number((Number(item.f3) || 0).toFixed(2)),
-            turnoverPct: Number((Number(item.f8) || 0).toFixed(2)),
-            floatCapYi: item.f21 ? Number((Number(item.f21) / 1e8).toFixed(1)) : null,
-            amountYi: item.f6 ? Number((Number(item.f6) / 1e8).toFixed(2)) : 0
-          };
-        });
-        return { code: cleanCode, name: sectorName || cleanCode, source: 'eastmoney', stocks };
+        const stocks = diff
+          .filter(item => Number.isFinite(Number(item.f2)) && Number(item.f2) > 0)
+          .map(item => {
+            const code = String(item.f12 || '');
+            const symbol = normalizeSymbol(code) || (item.f13 === 1 ? `sh${code}` : `sz${code}`);
+            const boardInfo = getBoardInfo(symbol);
+            return {
+              symbol,
+              code,
+              name: item.f14 || code,
+              board: boardInfo.board,
+              price: Number(Number(item.f2).toFixed(2)),
+              changePct: Number.isFinite(Number(item.f3)) ? Number(Number(item.f3).toFixed(2)) : null,
+              turnoverPct: Number.isFinite(Number(item.f8)) ? Number(Number(item.f8).toFixed(2)) : null,
+              floatCapYi: item.f21 ? Number((Number(item.f21) / 1e8).toFixed(1)) : null,
+              amountYi: item.f6 ? Number((Number(item.f6) / 1e8).toFixed(2)) : 0,
+              source: 'eastmoney'
+            };
+          });
+        if (stocks.length > 0) {
+          return { code: cleanCode, name: sectorName || cleanCode, source: 'eastmoney', stocks };
+        }
       }
     } catch {
       // Fallback to Python TDX or empty
@@ -656,23 +662,28 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
         headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.sina.com.cn/' }
       }, 3800);
       if (Array.isArray(rows) && rows.length > 0) {
-        const stocks = rows.map(item => {
-          const symbol = normalizeSymbol(item.symbol || item.code);
-          const code = symbol ? symbol.slice(2) : String(item.code || '');
-          const boardInfo = getBoardInfo(symbol || code);
-          return {
-            symbol: symbol || `sh${code}`,
-            code,
-            name: item.name || code,
-            board: boardInfo.board,
-            price: Number((Number(item.trade) || 0).toFixed(2)),
-            changePct: Number((Number(item.changepercent) || 0).toFixed(2)),
-            turnoverPct: Number((Number(item.turnoverratio) || 0).toFixed(2)),
-            floatCapYi: null,
-            amountYi: item.amount ? Number((Number(item.amount) / 1e8).toFixed(2)) : 0
-          };
-        });
-        return { code: cleanCode, name: sectorName || cleanCode, source: 'sina', stocks };
+        const stocks = rows
+          .filter(item => Number.isFinite(Number(item.trade)) && Number(item.trade) > 0)
+          .map(item => {
+            const symbol = normalizeSymbol(item.symbol || item.code);
+            const code = symbol ? symbol.slice(2) : String(item.code || '');
+            const boardInfo = getBoardInfo(symbol || code);
+            return {
+              symbol: symbol || `sh${code}`,
+              code,
+              name: item.name || code,
+              board: boardInfo.board,
+              price: Number(Number(item.trade).toFixed(2)),
+              changePct: Number.isFinite(Number(item.changepercent)) ? Number(Number(item.changepercent).toFixed(2)) : null,
+              turnoverPct: Number.isFinite(Number(item.turnoverratio)) ? Number(Number(item.turnoverratio).toFixed(2)) : null,
+              floatCapYi: null,
+              amountYi: item.amount ? Number((Number(item.amount) / 1e8).toFixed(2)) : 0,
+              source: 'sina'
+            };
+          });
+        if (stocks.length > 0) {
+          return { code: cleanCode, name: sectorName || cleanCode, source: 'sina', stocks };
+        }
       }
     } catch {
       // Fallback below
@@ -692,21 +703,26 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
           3000
         );
         if (Array.isArray(tdx.stocks)) {
-          const stocks = tdx.stocks.map(s => {
-            const sym = normalizeSymbol(s.code) || `sh${s.code}`;
-            return {
-              symbol: sym,
-              code: s.code,
-              name: s.name,
-              board: getBoardInfo(sym).board,
-              price: Number(s.latest_price || 0),
-              changePct: Number(s.change_pct || 0),
-              turnoverPct: Number(s.turnover_pct || 0),
-              floatCapYi: s.float_market_cap_100m ?? null,
-              amountYi: 0
-            };
-          });
-          return { code: cleanCode, name: sectorName, source: 'python_tdx', stocks };
+          const stocks = tdx.stocks
+            .filter(s => Number.isFinite(Number(s?.latest_price)) && Number(s.latest_price) > 0)
+            .map(s => {
+              const sym = normalizeSymbol(s.code) || `sh${s.code}`;
+              return {
+                symbol: sym,
+                code: s.code,
+                name: s.name,
+                board: getBoardInfo(sym).board,
+                price: Number(s.latest_price),
+                changePct: Number.isFinite(Number(s.change_pct)) ? Number(s.change_pct) : null,
+                turnoverPct: Number.isFinite(Number(s.turnover_pct)) ? Number(s.turnover_pct) : null,
+                floatCapYi: s.float_market_cap_100m ?? null,
+                amountYi: 0,
+                source: 'python_tdx'
+              };
+            });
+          if (stocks.length > 0) {
+            return { code: cleanCode, name: sectorName, source: 'python_tdx', stocks };
+          }
         }
       } catch {
         // ignore
@@ -714,28 +730,7 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
     }
   }
 
-  const fallbackSyms = SECTOR_FALLBACK_MEMBERS[cleanCode.toUpperCase()] || [];
-  if (fallbackSyms.length > 0) {
-    const stocks = fallbackSyms.map(sym => {
-      const meta = STOCK_MAP.get(sym);
-      const base = meta?.basePrice || 20;
-      const pct = Number(((Math.random() - 0.45) * 4.5).toFixed(2));
-      return {
-        symbol: sym,
-        code: sym.slice(2),
-        name: meta?.name || sym,
-        board: meta?.board || getBoardInfo(sym).board,
-        price: Number((base * (1 + pct / 100)).toFixed(2)),
-        changePct: pct,
-        turnoverPct: Number((1.2 + Math.random() * 2.5).toFixed(2)),
-        floatCapYi: null,
-        amountYi: 0
-      };
-    }).sort((a, b) => b.changePct - a.changePct);
-    return { code: cleanCode, name: sectorName || cleanCode, source: 'catalog_fallback', stocks };
-  }
-
-  return { code: cleanCode, name: sectorName || cleanCode, source: 'empty', stocks: [] };
+  return { code: cleanCode, name: sectorName || cleanCode, source: 'no_data', stocks: [] };
 }
 
 const shSnapshotRing = []; // [{ ts, shTotalCapYi, sectors: Map<code, { code, name, parentGroup, shCapYi, weightedPct }> }]
