@@ -438,19 +438,68 @@ function sendDesktopNotification(title, body) {
   }
 }
 
-// --- API Calls ---
+// --- API Calls & Race Guards ---
+let quotesFetchSeq = 0;
+let quotesInFlight = false;
+let quotesLastFailed = false;
+let signalsFetchSeq = 0;
+let signalsLastFailed = false;
+let macroFetchSeq = 0;
+let indexSparkFetchSeq = 0;
+let orderbookFetchSeq = 0;
+let lastOrderbookSymbol = null;
+let klineLoadSeq = 0;
+let klineLastLoadedKey = '';
+let watchlistSearchSeq = 0;
+let tradeSearchSeq = 0;
+let tradePreviewSeq = 0;
+let tradeFilterSeq = 0;
+let editHoldingSearchSeq = 0;
+let editHoldingPreviewSeq = 0;
+let overlaySearchSeq = 0;
+
 async function loadPortfolio() {
   const res = await fetch('/api/portfolio');
-  state.portfolio = await res.json();
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  if (!data || typeof data !== 'object') {
+    throw new Error('组合数据格式异常');
+  }
+  state.portfolio = {
+    ...state.portfolio,
+    ...data
+  };
+  state.portfolioLoadFailed = false;
+  return true;
 }
 
 async function savePortfolio(partialPayload = null) {
+  if (state.portfolioLoadFailed) {
+    showToast('保存已阻止', '组合数据尚未成功加载，已阻止写入以避免覆盖原数据，请刷新重试', true);
+    return false;
+  }
   const body = partialPayload ? { ...partialPayload, _explicit: true } : { ...state.portfolio, _explicit: true };
-  await fetch('/api/portfolio', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
+  try {
+    const res = await fetch('/api/portfolio', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      const msg = errData.error || `HTTP ${res.status}`;
+      console.error('Failed to save portfolio:', msg);
+      showToast('保存失败', `组合数据未能保存 (${msg})`, true);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error('Failed to save portfolio:', err);
+    showToast('保存失败', `网络或服务异常 (${err?.message || '请求失败'})`, true);
+    return false;
+  }
 }
 
 const feedHealthChannels = new Map();
@@ -532,10 +581,19 @@ window.__updateFeedHealth = function updateFeedHealth(key, info) {
 async function fetchQuotes() {
   const symbols = getAllTrackedSymbols();
   if (!symbols.length) return;
+  const seq = ++quotesFetchSeq;
+  quotesInFlight = true;
   const mode = state.simMode ? 'sim' : 'auto';
   try {
     const res = await fetch(`/api/quotes?symbols=${encodeURIComponent(symbols.join(','))}&mode=${mode}`);
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (seq !== quotesFetchSeq) return;
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    if (!data || typeof data !== 'object') {
+      throw new Error('行情响应格式异常');
+    }
 
     for (const [sym, q] of Object.entries(data.quotes || {})) {
       if (state.quotes[sym]) {
@@ -572,38 +630,70 @@ async function fetchQuotes() {
       tencent: '实时行情 · 腾讯财经',
       sina: '实时行情 · 新浪财经'
     };
-    if (sourceLabels[data.source] && !state.simMode) {
-      feedBadge.textContent = sourceLabels[data.source];
-      feedBadge.className = 'badge badge-live';
+    if (data.source === 'error') {
+      if (feedBadge) {
+        feedBadge.textContent = '行情异常 (数据源错误)';
+        feedBadge.className = 'badge badge-sim';
+      }
+      window.__updateFeedHealth?.('quotes', {
+        label: 'A股/自选行情',
+        source: 'error',
+        level: 'error',
+        detail: data.error || '数据源返回异常'
+      });
+      if (!quotesLastFailed) {
+        quotesLastFailed = true;
+        showToast('行情更新异常', data.error || '数据源返回异常，当前价格可能滞后', true);
+      }
     } else {
-      feedBadge.textContent = state.simMode ? '模拟波动测试' : '模拟行情 (离线)';
-      feedBadge.className = 'badge badge-sim';
+      quotesLastFailed = false;
+      if (feedBadge) {
+        if (sourceLabels[data.source] && !state.simMode) {
+          feedBadge.textContent = sourceLabels[data.source];
+          feedBadge.className = 'badge badge-live';
+        } else {
+          feedBadge.textContent = state.simMode ? '模拟波动测试' : '模拟行情 (离线)';
+          feedBadge.className = 'badge badge-sim';
+        }
+      }
+      window.__updateFeedHealth?.('quotes', {
+        label: 'A股/自选行情',
+        source: state.simMode ? 'sim' : data.source,
+        level: state.simMode || data.source === 'sim' ? 'error' : 'ok',
+        detail: state.marketMedian?.source ? `中位数:${formatSourceLabel(state.marketMedian.source)}` : ''
+      });
     }
-
-    window.__updateFeedHealth?.('quotes', {
-      label: 'A股/自选行情',
-      source: state.simMode ? 'sim' : data.source,
-      level: state.simMode || data.source === 'sim' ? 'error' : 'ok',
-      detail: state.marketMedian?.source ? `中位数:${formatSourceLabel(state.marketMedian.source)}` : ''
-    });
 
     evaluateAlerts();
     if ((Date.now() - state.macroFetchedAt) >= 15000) {
       state.macroFetchedAt = Date.now();
-      fetch('/api/macro/state').then(r => r.json()).then(md => {
-        if (Array.isArray(md?.quotes)) {
-          const map = {};
-          for (const mq of md.quotes) map[mq.id] = mq;
-          state.macroQuotes = map;
-          renderIndices();
-        }
-      }).catch(() => {});
+      const mSeq = ++macroFetchSeq;
+      fetch('/api/macro/state')
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
+        .then(md => {
+          if (mSeq !== macroFetchSeq) return;
+          if (Array.isArray(md?.quotes)) {
+            const map = {};
+            for (const mq of md.quotes) map[mq.id] = mq;
+            state.macroQuotes = map;
+            renderIndices();
+          }
+        })
+        .catch(() => {});
     }
     if ((Date.now() - state.indexSparkFetchedAt) >= 20000) {
       state.indexSparkFetchedAt = Date.now();
+      const spSeq = ++indexSparkFetchSeq;
       fetch(`/api/indices/sparklines?symbols=${encodeURIComponent([...INDICES, 'KS11', 'N225'].join(','))}`)
-        .then(r => r.json())
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
         .then(sd => {
+          if (spSeq !== indexSparkFetchSeq) return;
           if (sd?.sparklines) {
             state.indexSparklines = sd.sparklines;
             renderIndices();
@@ -612,9 +702,29 @@ async function fetchQuotes() {
         .catch(() => {});
     }
     await fetchWatchlistSignals();
+    if (seq !== quotesFetchSeq) return;
     renderAll();
   } catch (err) {
+    if (seq !== quotesFetchSeq) return;
     console.error('Failed to fetch quotes:', err);
+    const errMsg = err?.message || '请求失败';
+    const feedBadge = document.getElementById('feed-source-badge');
+    if (feedBadge) {
+      feedBadge.textContent = `行情异常 (${errMsg.slice(0, 20)})`;
+      feedBadge.className = 'badge badge-sim';
+    }
+    window.__updateFeedHealth?.('quotes', {
+      label: 'A股/自选行情',
+      source: 'error',
+      level: 'error',
+      detail: errMsg
+    });
+    if (!quotesLastFailed) {
+      quotesLastFailed = true;
+      showToast('行情刷新失败', `${errMsg}（页面保留上次价格，待网络恢复后自动更新）`, true);
+    }
+  } finally {
+    if (seq === quotesFetchSeq) quotesInFlight = false;
   }
 }
 
@@ -624,13 +734,25 @@ async function fetchWatchlistSignals() {
     ...(state.portfolio.watchlist || [])
   ])];
   if (!symbols.length) return;
+  const seq = ++signalsFetchSeq;
+  const period = state.signalPeriod;
   try {
-    const res = await fetch(`/api/signals?symbols=${encodeURIComponent(symbols.join(','))}&period=${state.signalPeriod}`);
-    const data = await res.json();
-    state.signals = data.signals || {};
+    const res = await fetch(`/api/signals?symbols=${encodeURIComponent(symbols.join(','))}&period=${period}`);
+    const data = await res.json().catch(() => null);
+    if (seq !== signalsFetchSeq || period !== state.signalPeriod) return;
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    signalsLastFailed = false;
+    state.signals = data?.signals || {};
     evaluateSignalNotifications();
   } catch (err) {
+    if (seq !== signalsFetchSeq || period !== state.signalPeriod) return;
     console.error('Failed to fetch signals:', err);
+    if (!signalsLastFailed) {
+      signalsLastFailed = true;
+      showToast('短线信号刷新失败', err?.message || '请求失败', true);
+    }
   }
 }
 
@@ -741,6 +863,7 @@ async function ensureKlinesForWatchlist() {
   await Promise.all(missing.map(async sym => {
     try {
       const res = await fetch(`/api/kline?symbol=${encodeURIComponent(sym)}`);
+      if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.points)) {
         state.klines[sym] = data.points.map(p => p.price);
@@ -1814,9 +1937,14 @@ function startRiskTickerTimer() {
 }
 
 async function recalibrateDynamicStops(showNotice = false) {
+  if (state.portfolioLoadFailed) {
+    if (showNotice) showToast('无法校准', '组合数据尚未成功加载，请刷新页面重试', true);
+    return;
+  }
   const holdings = state.portfolio.holdings || [];
   if (!Array.isArray(state.portfolio.dynamicStops)) state.portfolio.dynamicStops = [];
   if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
+  const prevDsJson = JSON.stringify(state.portfolio.dynamicStops);
   const optOutSet = new Set(state.portfolio.dynamicStopOptOut);
   let changed = false;
 
@@ -1879,9 +2007,12 @@ async function recalibrateDynamicStops(showNotice = false) {
   const lbl = document.getElementById('ds-last-adjust');
   if (lbl) lbl.textContent = `每5分钟自动校准 · 上次 ${nowStr}`;
 
-  if (changed) await savePortfolio({ dynamicStops: state.portfolio.dynamicStops });
+  const saved = changed ? await savePortfolio({ dynamicStops: state.portfolio.dynamicStops }) : true;
+  if (changed && !saved) {
+    state.portfolio.dynamicStops = JSON.parse(prevDsJson);
+  }
   renderAlerts();
-  if (showNotice) showToast('动态止盈止损已校准', `已按最新行情与基准幅度刷新 (${nowStr})`);
+  if (showNotice && saved) showToast('动态止盈止损已校准', `已按最新行情与基准幅度刷新 (${nowStr})`);
 }
 
 function renderAll() {
@@ -1901,6 +2032,8 @@ function renderAll() {
 
 // --- Modals & Actions ---
 function openTradeModal(symbol = '', editTrade = null) {
+  tradeSearchSeq += 1;
+  tradePreviewSeq += 1;
   const modal = document.getElementById('trade-modal');
   const symInput = document.getElementById('trade-symbol');
   const priceInput = document.getElementById('trade-price');
@@ -1954,6 +2087,8 @@ function openTradeModal(symbol = '', editTrade = null) {
 function openEditHoldingModal(symbol) {
   const h = state.portfolio.holdings.find(x => x.symbol === symbol);
   if (!h) return;
+  editHoldingSearchSeq += 1;
+  editHoldingPreviewSeq += 1;
   const modal = document.getElementById('edit-holding-modal');
   const origInput = document.getElementById('edit-holding-orig-symbol');
   const symInput = document.getElementById('edit-holding-symbol');
@@ -1988,7 +2123,9 @@ function closeModal(id) {
 function setupPolling() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   if (state.pollMs > 0) {
-    state.pollTimer = setInterval(fetchQuotes, state.pollMs);
+    state.pollTimer = setInterval(() => {
+      if (!quotesInFlight) fetchQuotes();
+    }, state.pollMs);
   }
 }
 
@@ -2082,11 +2219,15 @@ function bindEvents() {
     renderAll();
     if (screenerDigestApi) screenerDigestApi.syncShowMarketValue(nextVal);
     try {
-      await fetch('/api/digest/config', {
+      const res = await fetch('/api/digest/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ showTotalMarketValue: nextVal })
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${res.status}`);
+      }
       showToast(nextVal ? '已显示总市值' : '已隐藏总市值', '主页与每日简报显示设置已同步保存');
     } catch (err) {
       showToast('保存失败', err.message, true);
@@ -2148,8 +2289,13 @@ function bindEvents() {
 
   document.getElementById('cash-form').addEventListener('submit', async e => {
     e.preventDefault();
+    const prevCash = state.portfolio.cash;
     state.portfolio.cash = Math.max(0, Number(document.getElementById('cash-input').value) || 0);
-    await savePortfolio();
+    const saved = await savePortfolio();
+    if (!saved) {
+      state.portfolio.cash = prevCash;
+      return;
+    }
     closeModal('cash-modal');
     renderAll();
     showToast('已更新', '可用现金余额已保存');
@@ -2183,19 +2329,26 @@ function bindEvents() {
   let tradeSearchTimer = null;
 
   async function selectTradeStock(sym, fallbackName = '') {
+    const seq = ++tradePreviewSeq;
     state.tradeResolvedSymbol = sym;
     const preview = document.getElementById('trade-stock-preview');
     if (tradeDropdown) tradeDropdown.classList.add('hidden');
 
     if (!state.quotes[sym]) {
       try {
-        const res = await fetch(`/api/quotes?symbols=${sym}&mode=${state.simMode ? 'sim' : 'auto'}`);
+        const res = await fetch(`/api/quotes?symbols=${encodeURIComponent(sym)}&mode=${state.simMode ? 'sim' : 'auto'}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (data.quotes?.[sym]) state.quotes[sym] = data.quotes[sym];
-      } catch {
-        // ignore
+      } catch (err) {
+        if (seq !== tradePreviewSeq || state.tradeResolvedSymbol !== sym) return;
+        preview.textContent = fallbackName
+          ? `${fallbackName} (${sym.toUpperCase()}) · 行情获取失败`
+          : `${sym.toUpperCase()} · 行情获取失败 (${err?.message || '请手动输入价格'})`;
+        return;
       }
     }
+    if (seq !== tradePreviewSeq || state.tradeResolvedSymbol !== sym) return;
     const q = state.quotes[sym];
     if (q) {
       preview.textContent = `${q.name} (${q.board}) · 现价 ¥${fmtNum(q.price)}`;
@@ -2209,6 +2362,8 @@ function bindEvents() {
     const raw = e.target.value.trim();
     const preview = document.getElementById('trade-stock-preview');
     state.tradeResolvedSymbol = null;
+    tradeSearchSeq += 1;
+    tradePreviewSeq += 1;
     clearTimeout(tradeSearchTimer);
 
     if (!raw) {
@@ -2223,10 +2378,13 @@ function bindEvents() {
       return;
     }
 
+    const seq = tradeSearchSeq;
     tradeSearchTimer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(raw)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== tradeSearchSeq || tradeSymbolInput.value.trim() !== raw) return;
         const results = data.results || [];
         if (!results.length) {
           tradeDropdown.innerHTML = `<div class="search-item muted">未找到匹配的股票（支持代码/名称/拼音首字母）</div>`;
@@ -2239,8 +2397,12 @@ function bindEvents() {
           `).join('');
         }
         tradeDropdown.classList.remove('hidden');
-      } catch {
-        // ignore
+      } catch (err) {
+        if (seq !== tradeSearchSeq || tradeSymbolInput.value.trim() !== raw) return;
+        if (tradeDropdown) {
+          tradeDropdown.innerHTML = `<div class="search-item muted">搜索失败 (${err?.message || '请求异常'})</div>`;
+          tradeDropdown.classList.remove('hidden');
+        }
       }
     }, 180);
   });
@@ -2259,16 +2421,19 @@ function bindEvents() {
     const val = e.target.value.trim();
     state.tradeFilterText = val;
     state.tradeFilterMatchedSymbols = null;
+    tradeFilterSeq += 1;
     renderTrades();
 
     clearTimeout(tradeFilterTimer);
     if (!val) return;
+    const seq = tradeFilterSeq;
     tradeFilterTimer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(val)}`);
+        if (!res.ok) return;
         const data = await res.json();
         const matched = new Set((data.results || []).map(r => r.symbol));
-        if (state.tradeFilterText.trim() === val) {
+        if (seq === tradeFilterSeq && state.tradeFilterText.trim() === val) {
           state.tradeFilterMatchedSymbols = matched;
           renderTrades();
         }
@@ -2285,10 +2450,12 @@ function bindEvents() {
     if (!sym && rawInput) {
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(rawInput)}`);
-        const data = await res.json();
-        if (data.results?.length) {
-          sym = data.results[0].symbol;
-          await selectTradeStock(sym, data.results[0].name);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.results?.length) {
+            sym = data.results[0].symbol;
+            await selectTradeStock(sym, data.results[0].name);
+          }
         }
       } catch {
         // ignore
@@ -2306,6 +2473,7 @@ function bindEvents() {
     const q = state.quotes[sym];
     const name = q ? q.name : `股票 ${sym.slice(2)}`;
     const amount = Number((price * shares).toFixed(2));
+    const prevPortfolioJson = JSON.stringify(state.portfolio);
     const holdings = state.portfolio.holdings;
     const applyHoldingEffect = (side, qty, amt, dateStr, reverse = false) => {
       const effSide = reverse ? (side === 'BUY' ? 'SELL' : 'BUY') : side;
@@ -2362,8 +2530,13 @@ function bindEvents() {
       state.portfolio.trades.sort((a, b) =>
         String(b.time || '').replace(/\//g, '-').localeCompare(String(a.time || '').replace(/\//g, '-'))
       );
+      const saved = await savePortfolio();
+      if (!saved) {
+        state.portfolio = JSON.parse(prevPortfolioJson);
+        renderAll();
+        return;
+      }
       state.editingTradeId = null;
-      await savePortfolio();
       closeModal('trade-modal');
       await fetchQuotes();
       renderTrades();
@@ -2396,7 +2569,12 @@ function bindEvents() {
       String(b.time || '').replace(/\//g, '-').localeCompare(String(a.time || '').replace(/\//g, '-'))
     );
 
-    await savePortfolio();
+    const saved = await savePortfolio();
+    if (!saved) {
+      state.portfolio = JSON.parse(prevPortfolioJson);
+      renderAll();
+      return;
+    }
     closeModal('trade-modal');
     await fetchQuotes();
     showToast('交易已记录', `${state.tradeSide === 'BUY' ? '买入' : '卖出'} ${name} ${shares}股 @ ¥${fmtNum(price)}`);
@@ -2416,6 +2594,7 @@ function bindEvents() {
       if (tIdx < 0) return;
       const t = state.portfolio.trades[tIdx];
       if (!confirm(`确认删除这条交易记录？\n${t.time} ${t.side === 'BUY' ? '买入' : '卖出'} ${t.name} ${t.shares}股 @ ¥${t.price}`)) return;
+      const prevPortfolioJson = JSON.stringify(state.portfolio);
       const holdings = state.portfolio.holdings;
       const hIdx = holdings.findIndex(h => h.symbol === t.symbol);
       if (t.side === 'BUY' && hIdx >= 0) {
@@ -2437,7 +2616,12 @@ function bindEvents() {
         }
       }
       state.portfolio.trades.splice(tIdx, 1);
-      await savePortfolio();
+      const saved = await savePortfolio();
+      if (!saved) {
+        state.portfolio = JSON.parse(prevPortfolioJson);
+        renderAll();
+        return;
+      }
       await fetchQuotes();
       renderTrades();
       showToast('交易已删除', `${t.name} ${t.shares}股记录已移除并重算持仓`);
@@ -2463,8 +2647,12 @@ function bindEvents() {
       if (q) document.getElementById('alert-threshold').value = fmtNum(q.price * 1.03);
       document.getElementById('alert-threshold').focus();
     } else if (action === 'remove-holding') {
+      const prevHoldings = [...state.portfolio.holdings];
       state.portfolio.holdings = state.portfolio.holdings.filter(h => h.symbol !== sym);
-      await savePortfolio();
+      if (!(await savePortfolio())) {
+        state.portfolio.holdings = prevHoldings;
+        return;
+      }
       renderAll();
     } else if (action === 'watch-top' || action === 'watch-up' || action === 'watch-down' || action === 'watch-bottom') {
       const heldSet = new Set(state.portfolio.holdings.map(h => h.symbol));
@@ -2483,42 +2671,67 @@ function bindEvents() {
           watchOnly.splice(idx, 1);
           watchOnly.push(sym);
         }
+        const prevWatchlist = [...state.portfolio.watchlist];
         state.portfolio.watchlist = [...heldInWatch, ...watchOnly];
-        await savePortfolio();
+        if (!(await savePortfolio())) {
+          state.portfolio.watchlist = prevWatchlist;
+          return;
+        }
         renderAll();
       }
     } else if (action === 'remove-watch') {
+      const prevWatchlist = [...state.portfolio.watchlist];
       state.portfolio.watchlist = state.portfolio.watchlist.filter(w => w !== sym);
-      await savePortfolio();
+      if (!(await savePortfolio())) {
+        state.portfolio.watchlist = prevWatchlist;
+        return;
+      }
       renderAll();
     } else if (action === 'delete-alert') {
+      const prevAlerts = [...state.portfolio.alerts];
       state.portfolio.alerts = state.portfolio.alerts.filter(a => a.id !== btn.dataset.id);
-      await savePortfolio();
+      if (!(await savePortfolio())) {
+        state.portfolio.alerts = prevAlerts;
+        return;
+      }
       renderAlerts();
     } else if (action === 'reset-alert') {
       const a = state.portfolio.alerts.find(x => x.id === btn.dataset.id);
       if (a) {
+        const prevState = { triggeredAt: a.triggeredAt, triggeredDate: a.triggeredDate, enabled: a.enabled };
         a.triggeredAt = null;
         a.triggeredDate = null;
         a.enabled = true;
-        await savePortfolio();
+        if (!(await savePortfolio())) {
+          Object.assign(a, prevState);
+          return;
+        }
         renderAlerts();
       }
     } else if (action === 'delete-ds') {
+      const prevDsJson = JSON.stringify(state.portfolio.dynamicStops || []);
+      const prevOptOut = [...(state.portfolio.dynamicStopOptOut || [])];
       const targetDs = (state.portfolio.dynamicStops || []).find(x => x.id === btn.dataset.id);
       state.portfolio.dynamicStops = (state.portfolio.dynamicStops || []).filter(x => x.id !== btn.dataset.id);
       if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
       if (targetDs?.symbol && !state.portfolio.dynamicStopOptOut.includes(targetDs.symbol)) {
         state.portfolio.dynamicStopOptOut.push(targetDs.symbol);
       }
-      await savePortfolio({
+      const saved = await savePortfolio({
         dynamicStops: state.portfolio.dynamicStops,
         dynamicStopOptOut: state.portfolio.dynamicStopOptOut
       });
+      if (!saved) {
+        state.portfolio.dynamicStops = JSON.parse(prevDsJson);
+        state.portfolio.dynamicStopOptOut = prevOptOut;
+        return;
+      }
       renderAlerts();
     } else if (action === 'reset-ds') {
       const ds = (state.portfolio.dynamicStops || []).find(x => x.id === btn.dataset.id);
       if (ds) {
+        const prevDsJson = JSON.stringify(state.portfolio.dynamicStops || []);
+        const prevOptOut = [...(state.portfolio.dynamicStopOptOut || [])];
         const q = state.quotes[ds.symbol];
         ds.triggeredAt = null;
         ds.triggeredDate = null;
@@ -2526,10 +2739,15 @@ function bindEvents() {
         ds.enabled = true;
         if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
         state.portfolio.dynamicStopOptOut = state.portfolio.dynamicStopOptOut.filter(s => s !== ds.symbol);
-        await savePortfolio({
+        const saved = await savePortfolio({
           dynamicStops: state.portfolio.dynamicStops,
           dynamicStopOptOut: state.portfolio.dynamicStopOptOut
         });
+        if (!saved) {
+          state.portfolio.dynamicStops = JSON.parse(prevDsJson);
+          state.portfolio.dynamicStopOptOut = prevOptOut;
+          return;
+        }
         renderAlerts();
       }
     }
@@ -2542,26 +2760,36 @@ function bindEvents() {
 
   searchInput.addEventListener('input', () => {
     clearTimeout(searchTimer);
+    watchlistSearchSeq += 1;
+    const seq = watchlistSearchSeq;
+    const q = searchInput.value.trim();
+    if (!q) {
+      dropdown.classList.add('hidden');
+      return;
+    }
     searchTimer = setTimeout(async () => {
-      const q = searchInput.value.trim();
-      if (!q) {
-        dropdown.classList.add('hidden');
-        return;
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (seq !== watchlistSearchSeq || searchInput.value.trim() !== q) return;
+        const results = data.results || [];
+        if (!results.length) {
+          dropdown.innerHTML = `<div class="search-item muted">未找到匹配的 A 股代码或名称</div>`;
+        } else {
+          dropdown.innerHTML = results.map(r => `
+            <div class="search-item" data-pick-symbol="${r.symbol}">
+              <div><strong>${r.name}</strong> <span class="mono muted">${r.code}</span></div>
+              <span class="badge-board">${r.board}</span>
+            </div>
+          `).join('');
+        }
+        dropdown.classList.remove('hidden');
+      } catch (err) {
+        if (seq !== watchlistSearchSeq || searchInput.value.trim() !== q) return;
+        dropdown.innerHTML = `<div class="search-item muted">搜索失败 (${err?.message || '请求异常'})</div>`;
+        dropdown.classList.remove('hidden');
       }
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-      const data = await res.json();
-      const results = data.results || [];
-      if (!results.length) {
-        dropdown.innerHTML = `<div class="search-item muted">未找到匹配的 A 股代码或名称</div>`;
-      } else {
-        dropdown.innerHTML = results.map(r => `
-          <div class="search-item" data-pick-symbol="${r.symbol}">
-            <div><strong>${r.name}</strong> <span class="mono muted">${r.code}</span></div>
-            <span class="badge-board">${r.board}</span>
-          </div>
-        `).join('');
-      }
-      dropdown.classList.remove('hidden');
     }, 180);
   });
 
@@ -2570,8 +2798,13 @@ function bindEvents() {
     if (!item) return;
     const sym = item.dataset.pickSymbol;
     if (!state.portfolio.watchlist.includes(sym)) {
+      const prevWatchlist = [...state.portfolio.watchlist];
       state.portfolio.watchlist.push(sym);
-      await savePortfolio({ watchlist: state.portfolio.watchlist });
+      const saved = await savePortfolio({ watchlist: state.portfolio.watchlist });
+      if (!saved) {
+        state.portfolio.watchlist = prevWatchlist;
+        return;
+      }
       await ensureKlinesForWatchlist();
       await fetchQuotes();
       showToast('已加入自选', sym.toUpperCase());
@@ -2594,18 +2827,25 @@ function bindEvents() {
   let editSearchTimer = null;
 
   async function selectEditHoldingStock(sym, fallbackName = '') {
+    const seq = ++editHoldingPreviewSeq;
     state.editHoldingResolvedSymbol = sym;
     const preview = document.getElementById('edit-holding-preview');
     if (editDropdown) editDropdown.classList.add('hidden');
     if (!state.quotes[sym]) {
       try {
-        const res = await fetch(`/api/quotes?symbols=${sym}&mode=${state.simMode ? 'sim' : 'auto'}`);
+        const res = await fetch(`/api/quotes?symbols=${encodeURIComponent(sym)}&mode=${state.simMode ? 'sim' : 'auto'}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (data.quotes?.[sym]) state.quotes[sym] = data.quotes[sym];
-      } catch {
-        // ignore
+      } catch (err) {
+        if (seq !== editHoldingPreviewSeq || state.editHoldingResolvedSymbol !== sym) return;
+        preview.textContent = fallbackName
+          ? `${fallbackName} (${sym.toUpperCase()}) · 行情获取失败`
+          : `${sym.toUpperCase()} · 行情获取失败 (${err?.message || '请求异常'})`;
+        return;
       }
     }
+    if (seq !== editHoldingPreviewSeq || state.editHoldingResolvedSymbol !== sym) return;
     const q = state.quotes[sym];
     preview.textContent = q
       ? `${q.name} (${q.board}) · 当前现价 ¥${fmtNum(q.price)}`
@@ -2616,6 +2856,8 @@ function bindEvents() {
     const raw = e.target.value.trim();
     const preview = document.getElementById('edit-holding-preview');
     state.editHoldingResolvedSymbol = null;
+    editHoldingSearchSeq += 1;
+    editHoldingPreviewSeq += 1;
     clearTimeout(editSearchTimer);
 
     if (!raw) {
@@ -2630,10 +2872,13 @@ function bindEvents() {
       return;
     }
 
+    const seq = editHoldingSearchSeq;
     editSearchTimer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(raw)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== editHoldingSearchSeq || editSymInput.value.trim() !== raw) return;
         const results = data.results || [];
         if (!results.length) {
           editDropdown.innerHTML = `<div class="search-item muted">未找到匹配的股票（支持代码/名称/拼音首字母）</div>`;
@@ -2646,8 +2891,12 @@ function bindEvents() {
           `).join('');
         }
         editDropdown.classList.remove('hidden');
-      } catch {
-        // ignore
+      } catch (err) {
+        if (seq !== editHoldingSearchSeq || editSymInput.value.trim() !== raw) return;
+        if (editDropdown) {
+          editDropdown.innerHTML = `<div class="search-item muted">搜索失败 (${err?.message || '请求异常'})</div>`;
+          editDropdown.classList.remove('hidden');
+        }
       }
     }, 180);
   });
@@ -2671,10 +2920,12 @@ function bindEvents() {
     if (!newSym && rawInput) {
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(rawInput)}`);
-        const data = await res.json();
-        if (data.results?.length) {
-          newSym = data.results[0].symbol;
-          await selectEditHoldingStock(newSym, data.results[0].name);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.results?.length) {
+            newSym = data.results[0].symbol;
+            await selectEditHoldingStock(newSym, data.results[0].name);
+          }
         }
       } catch {
         // ignore
@@ -2692,6 +2943,7 @@ function bindEvents() {
     const syncCash = document.getElementById('edit-holding-sync-cash').checked;
     if (shares <= 0 || avgCost <= 0) return;
 
+    const prevPortfolioJson = JSON.stringify(state.portfolio);
     const oldCostTotal = holdings[idx].shares * holdings[idx].avgCost;
     const newCostTotal = shares * avgCost;
     if (syncCash) {
@@ -2714,7 +2966,12 @@ function bindEvents() {
       state.portfolio.watchlist.push(newSym);
     }
 
-    await savePortfolio();
+    const saved = await savePortfolio();
+    if (!saved) {
+      state.portfolio = JSON.parse(prevPortfolioJson);
+      renderAll();
+      return;
+    }
     closeModal('edit-holding-modal');
     await fetchQuotes();
     showToast('持仓已更新', `${resolvedName}：${shares}股 · 成本 ¥${fmtNum(avgCost)} · 建仓 ${openedAt}`);
@@ -2739,6 +2996,8 @@ function bindEvents() {
 
     if (!Array.isArray(state.portfolio.dynamicStops)) state.portfolio.dynamicStops = [];
     if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
+    const prevDsJson = JSON.stringify(state.portfolio.dynamicStops);
+    const prevOptOut = [...state.portfolio.dynamicStopOptOut];
     state.portfolio.dynamicStopOptOut = state.portfolio.dynamicStopOptOut.filter(s => s !== sym);
     const existing = state.portfolio.dynamicStops.find(d => d.symbol === sym);
     if (existing) {
@@ -2770,10 +3029,15 @@ function bindEvents() {
         triggeredDate: null
       });
     }
-    await savePortfolio({
+    const saved = await savePortfolio({
       dynamicStops: state.portfolio.dynamicStops,
       dynamicStopOptOut: state.portfolio.dynamicStopOptOut
     });
+    if (!saved) {
+      state.portfolio.dynamicStops = JSON.parse(prevDsJson);
+      state.portfolio.dynamicStopOptOut = prevOptOut;
+      return;
+    }
     evaluateAlerts();
     renderAlerts();
     showToast('动态止盈止损已更新', `${q?.name || sym} · 止损 ¥${fmtNum(stopPrice)} (-${trailDrawdownPct}%) · 止盈 ¥${fmtNum(targetPrice)} (+${takeProfitStepPct}%)`);
@@ -2788,6 +3052,7 @@ function bindEvents() {
     if (!sym || Number.isNaN(threshold)) return;
 
     const q = state.quotes[sym];
+    const prevAlerts = [...state.portfolio.alerts];
     state.portfolio.alerts.unshift({
       id: `al-${Date.now()}`,
       symbol: sym,
@@ -2798,7 +3063,10 @@ function bindEvents() {
       triggeredAt: null,
       createdAt: new Date().toISOString()
     });
-    await savePortfolio();
+    if (!(await savePortfolio())) {
+      state.portfolio.alerts = prevAlerts;
+      return;
+    }
     document.getElementById('alert-threshold').value = '';
     renderAlerts();
     evaluateAlerts();
@@ -2806,8 +3074,12 @@ function bindEvents() {
   });
 
   document.getElementById('btn-clear-alert-history').addEventListener('click', async () => {
+    const prevHist = [...state.portfolio.alertHistory];
     state.portfolio.alertHistory = [];
-    await savePortfolio();
+    if (!(await savePortfolio())) {
+      state.portfolio.alertHistory = prevHist;
+      return;
+    }
     renderAlerts();
   });
 
@@ -2828,12 +3100,19 @@ function bindEvents() {
     try {
       const parsed = JSON.parse(await file.text());
       if (Array.isArray(parsed.holdings)) {
+        const prevPortfolio = state.portfolio;
         state.portfolio = {
           ...parsed,
           dynamicStops: Array.isArray(parsed.dynamicStops) ? parsed.dynamicStops : [],
           dynamicStopOptOut: Array.isArray(parsed.dynamicStopOptOut) ? parsed.dynamicStopOptOut : []
         };
-        await savePortfolio();
+        const saved = await savePortfolio();
+        if (!saved) {
+          state.portfolio = prevPortfolio;
+          renderAll();
+          e.target.value = '';
+          return;
+        }
         await ensureKlinesForWatchlist();
         await fetchQuotes();
         showToast('导入成功', '持仓与监控数据已恢复');
@@ -2845,12 +3124,20 @@ function bindEvents() {
   });
 
   document.getElementById('btn-reset-demo').addEventListener('click', async () => {
-    const res = await fetch('/api/portfolio/reset', { method: 'POST' });
-    const data = await res.json();
-    state.portfolio = data.portfolio;
-    await ensureKlinesForWatchlist();
-    await fetchQuotes();
-    showToast('已重置', '已恢复为默认 A 股示例组合');
+    try {
+      const res = await fetch('/api/portfolio/reset', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.portfolio) {
+        return showToast('重置失败', data.error || `HTTP ${res.status}`, true);
+      }
+      state.portfolio = data.portfolio;
+      state.portfolioLoadFailed = false;
+      await ensureKlinesForWatchlist();
+      await fetchQuotes();
+      showToast('已重置', '已恢复为默认 A 股示例组合');
+    } catch (err) {
+      showToast('重置失败', err?.message || '请求异常', true);
+    }
   });
 
   // Short-term signal controls & K-line modal
@@ -2920,6 +3207,7 @@ function bindEvents() {
       customInput?.focus();
       return;
     }
+    overlaySearchSeq += 1;
     customWrap?.classList.add('hidden');
     customDd?.classList.add('hidden');
     state.klineOverlaySymbol = val;
@@ -2945,6 +3233,8 @@ function bindEvents() {
 
   ovCustomInput?.addEventListener('input', () => {
     clearTimeout(ovSearchTimer);
+    overlaySearchSeq += 1;
+    const seq = overlaySearchSeq;
     const q = ovCustomInput.value.trim();
     if (!q) {
       ovCustomDd?.classList.add('hidden');
@@ -2953,7 +3243,9 @@ function bindEvents() {
     ovSearchTimer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&includeOverlay=1`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== overlaySearchSeq || ovCustomInput.value.trim() !== q) return;
         const items = data.results || [];
         if (!items.length) {
           ovCustomDd.innerHTML = '<div class="search-item muted">未找到匹配板块/品种</div>';
@@ -2968,6 +3260,7 @@ function bindEvents() {
         `).join('');
         ovCustomDd.classList.remove('hidden');
       } catch {
+        if (seq !== overlaySearchSeq || ovCustomInput.value.trim() !== q) return;
         ovCustomDd?.classList.add('hidden');
       }
     }, 180);
@@ -2995,9 +3288,11 @@ function bindEvents() {
     }
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&includeOverlay=1`);
-      const data = await res.json();
-      if (data.results?.length) {
-        await selectOverlayItem(data.results[0].symbol, data.results[0].name);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.results?.length) {
+          await selectOverlayItem(data.results[0].symbol, data.results[0].name);
+        }
       }
     } catch {
       // ignore
@@ -3043,8 +3338,13 @@ function bindEvents() {
     if (!sym) return;
     const name = state.quotes[sym]?.name || state.klineModalName || sym;
     if (!state.portfolio.watchlist.includes(sym)) {
+      const prevWatchlist = [...state.portfolio.watchlist];
       state.portfolio.watchlist.push(sym);
-      await savePortfolio({ watchlist: state.portfolio.watchlist });
+      const saved = await savePortfolio({ watchlist: state.portfolio.watchlist });
+      if (!saved) {
+        state.portfolio.watchlist = prevWatchlist;
+        return;
+      }
       await ensureKlinesForWatchlist();
       await fetchQuotes();
       showToast('已加入自选', `${name} 已加入自选监控`);
@@ -3089,12 +3389,20 @@ function bindEvents() {
   // Multi-portfolio switching & management
   document.getElementById('portfolio-select')?.addEventListener('change', async e => {
     const id = e.target.value;
-    const res = await fetch(`/api/portfolios/${encodeURIComponent(id)}/activate`, { method: 'POST' });
-    const data = await res.json();
-    if (data.portfolio) {
+    try {
+      const res = await fetch(`/api/portfolios/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.portfolio) {
+        renderPortfolioSelector();
+        return showToast('切换失败', data.error || `HTTP ${res.status}`, true);
+      }
       state.portfolio = data.portfolio;
+      state.portfolioLoadFailed = false;
       await fetchQuotes();
       showToast('已切换组合', `当前组合：${state.portfolio.activePortfolioName}`);
+    } catch (err) {
+      renderPortfolioSelector();
+      showToast('切换失败', err?.message || '请求异常', true);
     }
   });
 
@@ -3108,28 +3416,38 @@ function bindEvents() {
     const name = document.getElementById('new-pf-name').value.trim();
     const cash = Number(document.getElementById('new-pf-cash').value) || 0;
     if (!name) return;
-    const res = await fetch('/api/portfolios', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, cash })
-    });
-    const data = await res.json();
-    if (data.portfolio) {
+    try {
+      const res = await fetch('/api/portfolios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, cash })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.portfolio) {
+        return showToast('创建失败', data.error || `HTTP ${res.status}`, true);
+      }
       state.portfolio = data.portfolio;
+      state.portfolioLoadFailed = false;
       document.getElementById('new-pf-name').value = '';
       await fetchQuotes();
       showToast('组合已创建', `已切换至「${name}」`);
+    } catch (err) {
+      showToast('创建失败', err?.message || '请求异常', true);
     }
   });
 
   document.getElementById('portfolio-manage-list')?.addEventListener('click', async e => {
     const actBtn = e.target.closest('.pf-act-btn');
     if (actBtn) {
-      const res = await fetch(`/api/portfolios/${encodeURIComponent(actBtn.dataset.id)}/activate`, { method: 'POST' });
-      const data = await res.json();
-      if (data.portfolio) {
+      try {
+        const res = await fetch(`/api/portfolios/${encodeURIComponent(actBtn.dataset.id)}/activate`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.portfolio) return showToast('切换失败', data.error || `HTTP ${res.status}`, true);
         state.portfolio = data.portfolio;
+        state.portfolioLoadFailed = false;
         await fetchQuotes();
+      } catch (err) {
+        showToast('切换失败', err?.message || '请求异常', true);
       }
       return;
     }
@@ -3137,27 +3455,35 @@ function bindEvents() {
     if (renBtn) {
       const nextName = window.prompt('输入新组合名称', renBtn.dataset.name);
       if (!nextName || !nextName.trim()) return;
-      const res = await fetch(`/api/portfolios/${encodeURIComponent(renBtn.dataset.id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: nextName.trim() })
-      });
-      const data = await res.json();
-      if (data.portfolio) {
+      try {
+        const res = await fetch(`/api/portfolios/${encodeURIComponent(renBtn.dataset.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: nextName.trim() })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.portfolio) return showToast('改名失败', data.error || `HTTP ${res.status}`, true);
         state.portfolio = data.portfolio;
         renderPortfolioSelector();
+      } catch (err) {
+        showToast('改名失败', err?.message || '请求异常', true);
       }
       return;
     }
     const delBtn = e.target.closest('.pf-del-btn');
     if (delBtn) {
-      const res = await fetch(`/api/portfolios/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (data.error) return showToast('无法删除', data.error, true);
-      if (data.portfolio) {
-        state.portfolio = data.portfolio;
-        await fetchQuotes();
-        showToast('已删除', '投资组合已移除');
+      try {
+        const res = await fetch(`/api/portfolios/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) return showToast('无法删除', data.error || `HTTP ${res.status}`, true);
+        if (data.portfolio) {
+          state.portfolio = data.portfolio;
+          state.portfolioLoadFailed = false;
+          await fetchQuotes();
+          showToast('已删除', '投资组合已移除');
+        }
+      } catch (err) {
+        showToast('删除失败', err?.message || '请求异常', true);
       }
     }
   });
@@ -3337,6 +3663,7 @@ state.orderbookUnit = localStorage.getItem('orderbookUnit') || 'vol';
 state.orderbookTab = localStorage.getItem('orderbookTab') || 'book'; // 'book' | 'sector'
 
 function stopOrderbookPolling() {
+  orderbookFetchSeq += 1;
   if (orderbookTimer) {
     clearInterval(orderbookTimer);
     orderbookTimer = null;
@@ -3346,6 +3673,11 @@ function stopOrderbookPolling() {
 function startOrderbookPolling(symbol) {
   stopOrderbookPolling();
   if (!symbol) return;
+  if (lastOrderbookSymbol !== symbol) {
+    lastOrderbookSymbol = symbol;
+    lastOrderbookPayload = null;
+    lastSectorPeersPayload = null;
+  }
   fetchAndRenderOrderbook(symbol);
   orderbookTimer = setInterval(() => {
     if (state.klineModalSymbol) fetchAndRenderOrderbook(state.klineModalSymbol);
@@ -3638,16 +3970,29 @@ async function fetchAndRenderOrderbook(symbol) {
     stopOrderbookPolling();
     return;
   }
+  const seq = ++orderbookFetchSeq;
+  const reqTab = state.orderbookTab;
+  const isStale = () => seq !== orderbookFetchSeq
+    || state.klineModalSymbol !== symbol
+    || state.orderbookTab !== reqTab
+    || !tabQuote.classList.contains('active');
   panel.classList.remove('hidden');
   try {
     const reqs = [fetch(`/api/orderbook?symbol=${encodeURIComponent(symbol)}&_t=${Date.now()}`, { cache: 'no-store' })];
-    if (state.orderbookTab === 'sector') {
+    if (reqTab === 'sector') {
       reqs.push(fetch(`/api/stock/sector-peers?symbol=${encodeURIComponent(symbol)}&_t=${Date.now()}`, { cache: 'no-store' }));
     }
     const [res, peerRes] = await Promise.all(reqs);
+    if (isStale()) return;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    if (isStale()) return;
     if (peerRes && peerRes.ok) {
-      lastSectorPeersPayload = await peerRes.json().catch(() => null);
+      const peerJson = await peerRes.json().catch(() => null);
+      if (isStale()) return;
+      lastSectorPeersPayload = peerJson;
+    } else if (reqTab === 'sector') {
+      lastSectorPeersPayload = null;
     }
     if (data.isIndex || data.source === 'no_data') {
       if (data.isIndex) {
@@ -3660,8 +4005,9 @@ async function fetchAndRenderOrderbook(symbol) {
     }
     lastOrderbookPayload = data;
     renderOrderbookPanel(panel, data);
-  } catch {
-    panel.innerHTML = '<div class="muted" style="font-size:12px;padding:12px;">盘口加载失败</div>';
+  } catch (err) {
+    if (isStale()) return;
+    panel.innerHTML = `<div class="muted" style="font-size:12px;padding:12px;">盘口加载失败 (${err?.message || '请求异常'})</div>`;
   }
 }
 
@@ -3803,8 +4149,16 @@ function rerenderCurrentChartPro() {
 }
 
 async function loadAndRenderKlineModal(symbol, period) {
+  const seq = ++klineLoadSeq;
   state.klineModalPeriod = period;
   state.klineViewOffset = 0;
+  const loadKey = `${symbol}|${period}`;
+  if (klineLastLoadedKey !== loadKey) {
+    state.klineLastData = null;
+    state.klineOverlayData = null;
+  }
+  const isStale = () => seq !== klineLoadSeq || state.klineModalSymbol !== symbol || state.klineModalPeriod !== period;
+
   let q = state.quotes[symbol];
   const fallbackName = q?.name || state.klineModalName || symbol;
   document.getElementById('kline-modal-title').textContent = `${fallbackName} (${symbol.toUpperCase()}) · 个股详情与短线分析`;
@@ -3814,75 +4168,101 @@ async function loadAndRenderKlineModal(symbol, period) {
   const isIntraday = period === 'intraday';
   const klineFetchPeriod = isIntraday ? '15' : period;
 
-  const [klineRes, quoteRes, intraRes, ovRes] = await Promise.all([
-    fetch(`/api/kline?symbol=${encodeURIComponent(symbol)}&period=${klineFetchPeriod}&count=500`),
-    !q ? fetch(`/api/quotes?symbols=${encodeURIComponent(symbol)}&mode=${state.simMode ? 'sim' : 'auto'}`).catch(() => null) : Promise.resolve(null),
-    isIntraday ? fetch(`/api/intraday?symbol=${encodeURIComponent(symbol)}`).catch(() => null) : Promise.resolve(null),
-    ovSym
-      ? fetch(isIntraday
-          ? `/api/intraday?symbol=${encodeURIComponent(ovSym)}`
-          : `/api/kline?symbol=${encodeURIComponent(ovSym)}&period=${klineFetchPeriod}&count=500`).catch(() => null)
-      : Promise.resolve(null)
-  ]);
+  try {
+    const [klineRes, quoteRes, intraRes, ovRes] = await Promise.all([
+      fetch(`/api/kline?symbol=${encodeURIComponent(symbol)}&period=${klineFetchPeriod}&count=500`),
+      !q ? fetch(`/api/quotes?symbols=${encodeURIComponent(symbol)}&mode=${state.simMode ? 'sim' : 'auto'}`).catch(() => null) : Promise.resolve(null),
+      isIntraday ? fetch(`/api/intraday?symbol=${encodeURIComponent(symbol)}`).catch(() => null) : Promise.resolve(null),
+      ovSym
+        ? fetch(isIntraday
+            ? `/api/intraday?symbol=${encodeURIComponent(ovSym)}`
+            : `/api/kline?symbol=${encodeURIComponent(ovSym)}&period=${klineFetchPeriod}&count=500`).catch(() => null)
+        : Promise.resolve(null)
+    ]);
 
-  if (quoteRes && quoteRes.ok) {
-    try {
-      const qData = await quoteRes.json();
-      if (qData.quotes?.[symbol]) {
-        state.quotes[symbol] = qData.quotes[symbol];
-        q = qData.quotes[symbol];
+    if (isStale()) return;
+
+    if (quoteRes && quoteRes.ok) {
+      try {
+        const qData = await quoteRes.json();
+        if (qData.quotes?.[symbol]) {
+          state.quotes[symbol] = qData.quotes[symbol];
+          q = qData.quotes[symbol];
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
-  }
 
-  const data = await klineRes.json();
-  const intraData = intraRes && intraRes.ok ? await intraRes.json().catch(() => null) : null;
-  let overlayData = null;
-  if (ovRes && ovRes.ok) {
-    try {
-      const ovJson = await ovRes.json();
-      const ovName = OVERLAY_NAMES[ovSym] || state.quotes[ovSym]?.name || ovJson.name || ovSym.toUpperCase();
-      overlayData = isIntraday
-        ? { name: ovName, prevClose: ovJson.prevClose, points: ovJson.points || [] }
-        : { name: ovName, bars: ovJson.bars || [] };
-    } catch {
-      // ignore
+    if (isStale()) return;
+    const data = await klineRes.json().catch(() => null);
+    if (isStale()) return;
+    if (!klineRes.ok) {
+      throw new Error(data?.error || `HTTP ${klineRes.status}`);
     }
+    if (!data || typeof data !== 'object') {
+      throw new Error('K 线响应格式异常');
+    }
+
+    const intraData = intraRes && intraRes.ok ? await intraRes.json().catch(() => null) : null;
+    if (isStale()) return;
+    let overlayData = null;
+    if (ovRes && ovRes.ok) {
+      try {
+        const ovJson = await ovRes.json();
+        const ovName = OVERLAY_NAMES[ovSym] || state.quotes[ovSym]?.name || ovJson.name || ovSym.toUpperCase();
+        overlayData = isIntraday
+          ? { name: ovName, prevClose: ovJson.prevClose, points: ovJson.points || [] }
+          : { name: ovName, bars: ovJson.bars || [] };
+      } catch {
+        // ignore
+      }
+    }
+    if (isStale()) return;
+
+    const analysis = data.analysis || {};
+    const ind = analysis.indicators || {};
+
+    if (q) {
+      const sign = q.changePct >= 0 ? '+' : '';
+      const amtYi = ((q.amount || 0) / 1e8).toFixed(2);
+      document.getElementById('kline-modal-title').textContent =
+        `${q.name} (${q.code}) · ${q.board} · ¥${fmtNum(q.price)} (${sign}${fmtNum(q.changePct)}%) · 成交${amtYi}亿`;
+    }
+
+    const activeSource = isIntraday && intraData ? intraData.source : data.source;
+    const sourceTag = activeSource === 'eastmoney' ? '真实行情(东方财富)' : activeSource === 'tencent' ? '真实K线(腾讯)' : activeSource === 'sina' ? '真实K线(新浪)' : '模拟数据(离线)';
+    const periodLabel = isIntraday ? '分时' : period === '101' ? '日线' : period === '120' ? '2小时' : period + '分钟';
+    document.getElementById('kline-modal-sub').textContent =
+      `[${sourceTag}] 周期: ${periodLabel} · 综合判断: ${analysis.action || '观望'} (${analysis.score > 0 ? '+' : ''}${analysis.score || 0}) · ${(analysis.reasons || []).join('；')}`;
+
+    klineLastLoadedKey = loadKey;
+    state.klineLastData = isIntraday && intraData ? intraData : data;
+    state.klineOverlayData = overlayData;
+    rerenderCurrentChartPro();
+
+    document.getElementById('kline-signal-details').innerHTML = `
+      <div class="ind-card"><div class="ind-label">MA5 / MA10 / MA20</div><div class="ind-val mono">${ind.ma5 ?? '--'} / ${ind.ma10 ?? '--'} / ${ind.ma20 ?? '--'}</div></div>
+      <div class="ind-card"><div class="ind-label">RSI (6 / 14)</div><div class="ind-val mono">${ind.rsi6 ?? '--'} / ${ind.rsi14 ?? ind.rsi12 ?? '--'}</div></div>
+      <div class="ind-card"><div class="ind-label">MACD (DIF / DEA)</div><div class="ind-val mono">${ind.macdDif ?? '--'} / ${ind.macdDea ?? '--'}</div></div>
+      <div class="ind-card"><div class="ind-label">量比 / 布林中轨</div><div class="ind-val mono">${ind.volRatio ?? '--'} / ${ind.bollMid ?? '--'}</div></div>
+      <div class="ind-card"><div class="ind-label">日内 VWAP / 偏离</div><div class="ind-val mono">${ind.vwap ?? '--'} (${ind.vwapDevPct !== null && ind.vwapDevPct !== undefined ? (ind.vwapDevPct >= 0 ? '+' : '') + ind.vwapDevPct + '%' : '--'})</div></div>
+      <div class="ind-card"><div class="ind-label">达瓦斯箱体 (位置)</div><div class="ind-val mono">${ind.boxLow ?? '--'}~${ind.boxHigh ?? '--'} (${ind.boxPos ?? '--'}%)</div></div>
+      <div class="ind-card"><div class="ind-label">Tick资金流向 / 委比</div><div class="ind-val mono">${ind.tickFlowRatio !== null && ind.tickFlowRatio !== undefined ? Math.round(ind.tickFlowRatio * 100) + '%' : '--'} / ${ind.orderImbalance ?? '--'}</div></div>
+      <div class="ind-card"><div class="ind-label">盘口结构</div><div class="ind-val">${ind.marketMakerSymmetric ? '做市商双边报价' : '常规撮合盘口'}</div></div>
+      <div class="ind-card"><div class="ind-label">量价风控 (VSA/BOLL)</div><div class="ind-val" title="${ind.riskAlert?.detail || '量价与布林带结构正常'}">${ind.riskAlert?.label || '🟢 正常'}</div></div>
+    `;
+  } catch (err) {
+    if (isStale()) return;
+    console.error('Failed to load kline:', err);
+    klineLastLoadedKey = '';
+    state.klineLastData = null;
+    state.klineOverlayData = null;
+    const errMsg = err?.message || '请求失败';
+    document.getElementById('kline-modal-sub').textContent = `K 线加载失败：${errMsg}`;
+    const box = document.getElementById('kline-chart-container');
+    if (box) box.innerHTML = `<div class="empty-state">K 线加载失败 (${errMsg})</div>`;
   }
-
-  const analysis = data.analysis || {};
-  const ind = analysis.indicators || {};
-
-  if (q) {
-    const sign = q.changePct >= 0 ? '+' : '';
-    const amtYi = ((q.amount || 0) / 1e8).toFixed(2);
-    document.getElementById('kline-modal-title').textContent =
-      `${q.name} (${q.code}) · ${q.board} · ¥${fmtNum(q.price)} (${sign}${fmtNum(q.changePct)}%) · 成交${amtYi}亿`;
-  }
-
-  const activeSource = isIntraday && intraData ? intraData.source : data.source;
-  const sourceTag = activeSource === 'eastmoney' ? '真实行情(东方财富)' : activeSource === 'tencent' ? '真实K线(腾讯)' : activeSource === 'sina' ? '真实K线(新浪)' : '模拟数据(离线)';
-  const periodLabel = isIntraday ? '分时' : period === '101' ? '日线' : period === '120' ? '2小时' : period + '分钟';
-  document.getElementById('kline-modal-sub').textContent =
-    `[${sourceTag}] 周期: ${periodLabel} · 综合判断: ${analysis.action || '观望'} (${analysis.score > 0 ? '+' : ''}${analysis.score || 0}) · ${(analysis.reasons || []).join('；')}`;
-
-  state.klineLastData = isIntraday && intraData ? intraData : data;
-  state.klineOverlayData = overlayData;
-  rerenderCurrentChartPro();
-
-  document.getElementById('kline-signal-details').innerHTML = `
-    <div class="ind-card"><div class="ind-label">MA5 / MA10 / MA20</div><div class="ind-val mono">${ind.ma5 ?? '--'} / ${ind.ma10 ?? '--'} / ${ind.ma20 ?? '--'}</div></div>
-    <div class="ind-card"><div class="ind-label">RSI (6 / 14)</div><div class="ind-val mono">${ind.rsi6 ?? '--'} / ${ind.rsi14 ?? ind.rsi12 ?? '--'}</div></div>
-    <div class="ind-card"><div class="ind-label">MACD (DIF / DEA)</div><div class="ind-val mono">${ind.macdDif ?? '--'} / ${ind.macdDea ?? '--'}</div></div>
-    <div class="ind-card"><div class="ind-label">量比 / 布林中轨</div><div class="ind-val mono">${ind.volRatio ?? '--'} / ${ind.bollMid ?? '--'}</div></div>
-    <div class="ind-card"><div class="ind-label">日内 VWAP / 偏离</div><div class="ind-val mono">${ind.vwap ?? '--'} (${ind.vwapDevPct !== null && ind.vwapDevPct !== undefined ? (ind.vwapDevPct >= 0 ? '+' : '') + ind.vwapDevPct + '%' : '--'})</div></div>
-    <div class="ind-card"><div class="ind-label">达瓦斯箱体 (位置)</div><div class="ind-val mono">${ind.boxLow ?? '--'}~${ind.boxHigh ?? '--'} (${ind.boxPos ?? '--'}%)</div></div>
-    <div class="ind-card"><div class="ind-label">Tick资金流向 / 委比</div><div class="ind-val mono">${ind.tickFlowRatio !== null && ind.tickFlowRatio !== undefined ? Math.round(ind.tickFlowRatio * 100) + '%' : '--'} / ${ind.orderImbalance ?? '--'}</div></div>
-    <div class="ind-card"><div class="ind-label">盘口结构</div><div class="ind-val">${ind.marketMakerSymmetric ? '做市商双边报价' : '常规撮合盘口'}</div></div>
-    <div class="ind-card"><div class="ind-label">量价风控 (VSA/BOLL)</div><div class="ind-val" title="${ind.riskAlert?.detail || '量价与布林带结构正常'}">${ind.riskAlert?.label || '🟢 正常'}</div></div>
-  `;
 }
 
 function renderCandlestickSvg(bars, analysis) {
@@ -4027,20 +4407,64 @@ function renderCandlestickSvg(bars, analysis) {
 
 // --- Boot ---
 async function init() {
+  const safeRunModule = (label, fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      console.error(`Failed to init ${label}:`, err);
+      showToast('模块初始化失败', `${label} 启动异常 (${err?.message || '未知错误'})`, true);
+      return null;
+    }
+  };
+
   updateMarketClock();
   setInterval(updateMarketClock, 1000);
-  bindEvents();
-  startRiskTickerTimer();
-  await loadPortfolio();
-  await ensureKlinesForWatchlist();
-  await fetchQuotes();
-  recalibrateDynamicStops(false);
+  safeRunModule('事件绑定', () => bindEvents());
+  safeRunModule('持仓风控轮播', () => startRiskTickerTimer());
+
+  let portfolioLoaded = false;
+  try {
+    portfolioLoaded = await loadPortfolio();
+  } catch (err) {
+    console.error('Failed to load portfolio:', err);
+    state.portfolioLoadFailed = true;
+    showToast('组合加载失败', `${err?.message || '无法连接 /api/portfolio'}；其余模块已继续加载，暂已阻止覆盖保存`, true);
+    window.__updateFeedHealth?.('portfolio', {
+      label: '持仓组合',
+      source: 'error',
+      level: 'error',
+      detail: err?.message || '加载失败'
+    });
+    renderAll();
+  }
+
+  try {
+    await ensureKlinesForWatchlist();
+  } catch (err) {
+    console.error('Failed to ensure watchlist klines:', err);
+  }
+
+  try {
+    await fetchQuotes();
+  } catch (err) {
+    console.error('Initial fetchQuotes failed:', err);
+  }
+
+  if (portfolioLoaded) {
+    recalibrateDynamicStops(false);
+  }
   setInterval(() => recalibrateDynamicStops(false), 5 * 60 * 1000);
   setupPolling();
+
   const addWatchlistHelper = async (sym, name) => {
     if (!state.portfolio.watchlist.includes(sym)) {
+      const prevWatchlist = [...state.portfolio.watchlist];
       state.portfolio.watchlist.push(sym);
-      await savePortfolio({ watchlist: state.portfolio.watchlist });
+      const saved = await savePortfolio({ watchlist: state.portfolio.watchlist });
+      if (!saved) {
+        state.portfolio.watchlist = prevWatchlist;
+        return;
+      }
       await ensureKlinesForWatchlist();
       await fetchQuotes();
       showToast('已加入自选', `${name || sym} 已加入自选监控`);
@@ -4049,7 +4473,7 @@ async function init() {
     }
   };
 
-  screenerDigestApi = initScreenerAndDigest({
+  screenerDigestApi = safeRunModule('选股与简报', () => initScreenerAndDigest({
     showToast: (title, msg, level) => showToast(title, msg, level === 'warn'),
     addToWatchlist: addWatchlistHelper,
     openKlineModal: (sym, name, period, navList) => openKlineModal(sym, name, period, navList),
@@ -4062,36 +4486,36 @@ async function init() {
       state.resonanceMap = map || new Map();
       renderAll();
     }
-  });
+  }));
 
-  initSectorHeatmap({
+  safeRunModule('行业热力图', () => initSectorHeatmap({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr),
     addToWatchlist: addWatchlistHelper,
     openKlineModal: (sym, name, period) => openKlineModal(sym, name, period)
-  });
+  }));
 
-  initMacroMonitor({
+  safeRunModule('宏观监控', () => initMacroMonitor({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr),
     notifyIncident: (title, msg, isErr) => {
       showToast(title, msg, isErr);
       playAlertChime();
       sendDesktopNotification(title, msg);
     }
-  });
+  }));
 
-  initEtfVolumeMonitor({
+  safeRunModule('ETF量能监控', () => initEtfVolumeMonitor({
     showToast: (title, msg, isErr, onClick) => showToast(title, msg, isErr, onClick),
     openKlineModal: (sym, name, period, navList) => openKlineModal(sym, name, period, navList)
-  });
+  }));
 
-  initLimitUpView({
+  safeRunModule('连板梯队', () => initLimitUpView({
     showToast: (title, msg, isErr, onClick) => showToast(title, msg, isErr, onClick),
     openKlineModal: (sym, name, period, navList) => openKlineModal(sym, name, period, navList)
-  });
+  }));
 
-  applyI18n(getLang());
+  safeRunModule('多语言', () => applyI18n(getLang()));
 
-  initStrategiesView({
+  safeRunModule('分时策略', () => initStrategiesView({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr),
     normalizeCode: normalizeCodeInput,
     getAvailableSymbols: () => {
@@ -4106,11 +4530,11 @@ async function init() {
         return { symbol: sym, code: sym.slice(2), name: q?.name || h?.name || sym };
       });
     }
-  });
+  }));
 
-  initT0Trainer({
+  safeRunModule('做T训练', () => initT0Trainer({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr)
-  });
+  }));
 }
 
 init();

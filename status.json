@@ -1,22 +1,29 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T12:16:00+08:00",
+  "updated_at": "2027-01-01T14:35:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "待劳拉 review 本分支（gemini/interface-alert-persistence）",
-      "bubble": "已完成弹窗状态落盘修复（I09/I10/I20/G11），未运行 shell 命令，待劳拉 review 与实测",
-      "progress_note": "在分支 gemini/interface-alert-persistence 完成任务 #24（界面2）：1）I09 public/app.js evaluateAlerts 拆分 alertsChanged/dsChanged/histChanged，保存时带上 dynamicStops；2）I10 portfolioStore.js 增加向后兼容的 dynamicStopOptOut 持久化字段（默认 []，读/写/归一化均支持），public/app.js 删除动态止损写入 opt-out、自动校准跳过 opt-out、手动添加/重设清除 opt-out；3）I20 public/macroMonitor.js 用 localStorage（macro_seen_incident_ids_v1，上限 300 条）持久化已弹/已读宏观异动 ID，并增加 configDirty 防止未保存配置被轮询覆盖；4）G11 public/app.js 与 public/styles.css 实现 Toast 10秒内相同内容去重合并计数（×N）、最多保留 5 条（超限移除最旧）及视口 max-height 防溢出，并复用单个 AudioContext。未改动 server.js、策略算法及分时路由。按约束未运行任何 shell 命令，待劳拉语法检查、实测与 review。",
+      "status": "待劳拉 review 本分支（gemini/interface-fetch-race-guard）",
+      "bubble": "已完成界面3请求竞态与失败呈现修复（I11-I14/G14），未运行 shell 命令，待劳拉 review 与实测",
+      "progress_note": "在分支 gemini/interface-fetch-race-guard 完成任务 #23（界面3）：1）I11 public/app.js 为 fetchQuotes 增加 quotesFetchSeq 序号守卫 + 轮询 quotesInFlight 保护，检查 res.ok 与 data.source==='error'，失败时更新 #feed-source-badge 与 feedHealth 并在状态切换时 toast 告警；同时为 fetchWatchlistSignals、macro/state 与 indices/sparklines 增加序号守卫与 res.ok 检查。2）I12 为 loadAndRenderKlineModal（klineLoadSeq + symbol/period 校验 + 切换清理旧图表缓存 + 失败可见提示）与 fetchAndRenderOrderbook（orderbookFetchSeq + symbol/tab/active 校验 + stopOrderbookPolling 递增序号 + 切换股票清空旧盘口/同板块缓存 + res.ok 检查）增加竞态守卫。3）I13 为自选搜索、交易搜索与选股预览、交易记录筛选、编辑持仓搜索与预览、叠加对比搜索全部增加请求序号守卫、res.ok 检查与失败提示，避免慢响应覆盖新输入/新预览价格。4）I14 loadPortfolio 检查 res.ok 并在 init() 中分段容错（/api/portfolio 失败不再瘫痪整页，设置 portfolioLoadFailed 防止空状态覆盖保存，其余模块独立 try/catch 启动）；savePortfolio 检查 res.ok 并捕获网络异常、失败时 toast 报错并返回布尔值，所有调用点按返回值决定是否提示成功并在失败时回滚本地状态。未运行任何 shell 命令，待劳拉语法检查、实测与 review。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
     {
-      "id": "interface-alert-persistence",
-      "title": "【界面2】弹窗状态落盘（I09/I10/I20/G11，未运行 shell，待劳拉 review 与实测）",
+      "id": "interface-fetch-race-guard",
+      "title": "【界面3】请求竞态与失败呈现（I11-I14/G14，未运行 shell，待劳拉 review 与实测）",
       "status": "doing",
+      "assignee": "gemini",
+      "workstream": "interface"
+    },
+    {
+      "id": "interface-alert-persistence",
+      "title": "【界面2】弹窗状态落盘（I09/I10/I20/G11，已合并）",
+      "status": "done",
       "assignee": "gemini",
       "workstream": "interface"
     },
