@@ -1,18 +1,46 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T15:20:00+08:00",
+  "updated_at": "2027-01-01T15:23:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "界面5已交付待劳拉审查（gemini/interface-empty-value-guards）",
-      "bubble": "界面5已交付待劳拉审查",
-      "progress_note": "在分支 gemini/interface-empty-value-guards 完成任务 #21【界面5】（G12/G14/S10）：改动 public/app.js、public/etfMonitor.js、public/limitUpView.js、public/macroMonitor.js、public/t0Trainer.js、public/strategiesView.js、public/screenerDigest.js、public/sectorHeatmap.js、public/chartPro.js、status.json（public/i18n.js 已排查无需改动）。1）统一数值/字符串空值防御：各模块新增 isFiniteNum/fmtNum/fmtLocale 兜底，保护直接 .toFixed/.toLocaleString/.slice/.toUpperCase 对 null/undefined/NaN/空串的调用，缺失数值统一显示 —，合法 0 保留正常格式，dirClass/pctClass 对非有限值返回 flat/flat-text。2）错误状态呈现（不再静默当空数据）：为 quotes、kline、etfMonitor、limitUpView、macroMonitor、sectorHeatmap（含钻取分时与成份股）、strategiesView、screenerDigest（含批量选股部分失败提示、简报列表/详情、复制失败提示）、t0Trainer（draw/settle/loadHistory/删除清空）、datasource 弹窗补全 res.ok 与 JSON 解析校验、错误提示文案及最近成功时间（如有）。3）小不一致清理：修复 etfMonitor.js 板块异动 toast 向已改用 textContent 的 showToast 传入 HTML 标签的问题（改为纯文本提示）；统一各处 '--' 占位为 '—' 并保留全部 esc() 转义不回退。严格未运行任何 shell/终端命令，未 commit/push，待劳拉做语法检查与无头浏览器验收。",
+      "status": "B10已交付待审查（gemini/analytics-rsi-flat-and-portfolio-math）",
+      "bubble": "B10已交付待审查",
+      "progress_note": "已完成任务 #19 gemini/analytics-rsi-flat-and-portfolio-math（B10+I16+I17）：改动 signalEngine.js、strategyEngine.js、public/app.js、status.json。1）signalEngine.js 与 strategyEngine.js 中 RSI 双零（avgGain===0 && avgLoss===0）统一返回 50（原分别返回 100）。2）public/app.js 卖出成本改为按当前成本价扣减（单位成本不变，如买100@10卖50@12剩余成本仍10）；回滚/删除卖出按不改写已有单位成本处理，回滚买入按原买入金额扣减；编辑交易回滚原记录或应用新记录失败时均恢复快照、中止并 toast 提示。3）KPI 与资产配置在持仓无有效行情时回退成本价，并通过 tooltip 与（按成本）/含N只按成本标注。未改评分权重/数据结构/视觉。严格未运行任何 shell 命令、未 commit/push，未做语法与运行时实测，待劳拉审查与测试。三用例：用例1（RSI双零）：closes=[10,10,10,10,10,10,10,10]，signalEngine period=6 与 strategyEngine period=5 -> 期望有效输出均为 50（avgGain=avgLoss=0）；用例2（卖出成本与回滚失败）：a) 买100@10后卖50@12 -> 期望剩余50股、avgCost=10（cash+600若同步现金）；b) 买100@10、卖60@12（剩40股）后编辑原买入为买80@10 -> 期望回滚原买入失败、中止修改并提示错误、持仓仍40@10且交易列表不变；c) 买100@10后卖50@12，删除该卖出记录 -> 期望恢复100股、avgCost仍10；用例3（无行情回退成本价并标注）：持仓100@10、cash=5000，quotes[sym]缺失或source==='no_data' -> 期望marketValue=1000、totalAssets=6000、dayPnl=0、totalPnl=0，KPI卡片副标题显示“ · 含1只按成本”且悬停title提示股票名，资产配置图例该项标注“（按成本）”且卡片title提示。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-rsi-flat-and-portfolio-math",
+      "title": "【Ada第一批3】B10+I16+I17 RSI双零返50、卖出按成本扣减与回滚失败中止、KPI/资产配置无行情回退成本价并标注（未运行 shell，待劳拉审查与测试）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "test_cases": [
+        {
+          "name": "用例1：RSI 双零（平盘）返回 50",
+          "input": "signalEngine.js calcRSI([10,10,10,10,10,10,10,10], 6) 与 strategyEngine.js computeRsiWilder([10,10,10,10,10,10], 5)（均满足 avgGain=0, avgLoss=0）",
+          "expected": "signalEngine 索引6与7均返回 50；strategyEngine 索引5返回 50（纯涨 avgLoss=0 且 avgGain>0 仍返 100；纯跌 avgGain=0 且 avgLoss>0 仍返 0）",
+          "executed": false
+        },
+        {
+          "name": "用例2：卖出按成本扣减单位成本不变 & 编辑回滚失败中止并提示",
+          "input": "a) 初始空仓，买100@10后卖50@12（syncCash开启时cash初始10000）；b) 买100@10后卖60@12（剩余40股），编辑原买入100@10为买80@10；c) 买100@10后卖50@12，删除该卖出记录",
+          "expected": "a) 剩余50股，avgCost 仍为 10（cash 为 9600）；b) 撤销原买入100股失败，立即恢复编辑前快照、中止修改、弹出错误 toast「回滚原交易失败」，持仓保持40@10且交易记录不变；c) 删除卖出后持仓恢复100股，avgCost 仍为 10",
+          "executed": false
+        },
+        {
+          "name": "用例3：KPI 与资产配置无行情回退成本价并标注",
+          "input": "持仓100股、avgCost=10，cash=5000，quotes[symbol] 缺失或 source==='no_data'（或 price<=0 / 非有限数）",
+          "expected": "按成本价10估值：marketValue=1000，totalAssets=6000，dayPnl=0，totalPnl=0；4张 KPI 卡片副标题显示“ · 含1只按成本”且 title 提示无行情持仓名称；资产配置图例该项后显示“（按成本）”且卡片 title 提示（行情恢复后自动移除标注）",
+          "executed": false
+        }
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell 命令（未执行 node 语法检查、单元测试或浏览器实测），未 commit/push，待劳拉审查与实测。"
+    },
     {
       "id": "interface-empty-value-guards",
       "title": "【界面5】前端空值渲染兜底与错误状态呈现（G12/G14/S10，改动 public/*.js 与 status.json，未运行 shell，待劳拉审查与实测）",

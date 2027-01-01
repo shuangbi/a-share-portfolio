@@ -106,7 +106,7 @@ function computeRsiWilder(closes, period) {
 
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
-  const rsiOf = (g, l) => (l === 0 ? 100 : g === 0 ? 0 : 100 - 100 / (1 + g / l));
+  const rsiOf = (g, l) => (g === 0 && l === 0 ? 50 : l === 0 ? 100 : g === 0 ? 0 : 100 - 100 / (1 + g / l));
   out[period] = round(rsiOf(avgGain, avgLoss), 2);
 
   for (let i = period + 1; i < closes.length; i++) {
