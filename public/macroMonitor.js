@@ -49,8 +49,38 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
     btnAddAsset: document.getElementById('btn-add-macro-asset')
   };
 
+  const SEEN_STORAGE_KEY = 'macro_seen_incident_ids_v1';
+  const MAX_SEEN_IDS = 300;
+
+  function loadSeenIds() {
+    try {
+      const raw = localStorage.getItem(SEEN_STORAGE_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter(id => typeof id === 'string' && id) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveSeenIds(idsSet) {
+    try {
+      const list = [...idsSet].slice(-MAX_SEEN_IDS);
+      localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   let initialized = false;
-  const seenIncidentIds = new Set();
+  let configDirty = false;
+  const seenIncidentIds = new Set(loadSeenIds());
+
+  [els.enabled, els.dailyThreshold, els.spikeThreshold, els.pollInterval, els.webhookEnabled].forEach(el => {
+    if (!el) return;
+    el.addEventListener('input', () => { configDirty = true; });
+    el.addEventListener('change', () => { configDirty = true; });
+  });
 
   async function api(url, opts = {}) {
     const res = await fetch(url, {
@@ -64,20 +94,22 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
 
   function renderState(data) {
     const cfg = data.config || {};
-    if (els.enabled && document.activeElement !== els.enabled) {
-      els.enabled.checked = Boolean(cfg.enabled);
-    }
-    if (els.dailyThreshold && document.activeElement !== els.dailyThreshold) {
-      els.dailyThreshold.value = cfg.dailyPctThreshold ?? 1.5;
-    }
-    if (els.spikeThreshold && document.activeElement !== els.spikeThreshold) {
-      els.spikeThreshold.value = cfg.spikePctThreshold ?? 0.8;
-    }
-    if (els.pollInterval && document.activeElement !== els.pollInterval) {
-      els.pollInterval.value = cfg.pollIntervalSec ?? 30;
-    }
-    if (els.webhookEnabled && document.activeElement !== els.webhookEnabled) {
-      els.webhookEnabled.checked = Boolean(cfg.webhookEnabled);
+    if (!configDirty) {
+      if (els.enabled && document.activeElement !== els.enabled) {
+        els.enabled.checked = Boolean(cfg.enabled);
+      }
+      if (els.dailyThreshold && document.activeElement !== els.dailyThreshold) {
+        els.dailyThreshold.value = cfg.dailyPctThreshold ?? 1.5;
+      }
+      if (els.spikeThreshold && document.activeElement !== els.spikeThreshold) {
+        els.spikeThreshold.value = cfg.spikePctThreshold ?? 0.8;
+      }
+      if (els.pollInterval && document.activeElement !== els.pollInterval) {
+        els.pollInterval.value = cfg.pollIntervalSec ?? 30;
+      }
+      if (els.webhookEnabled && document.activeElement !== els.webhookEnabled) {
+        els.webhookEnabled.checked = Boolean(cfg.webhookEnabled);
+      }
     }
 
     const quotes = data.quotes || [];
@@ -275,23 +307,38 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
     };
 
     const fireAlert = notifyIncident || ((t, m, err) => showToast(t, m, err));
+    let seenDirty = false;
+    const markSeen = id => {
+      if (!id || seenIncidentIds.has(id)) return false;
+      seenIncidentIds.add(id);
+      if (seenIncidentIds.size > MAX_SEEN_IDS) {
+        const excess = seenIncidentIds.size - MAX_SEEN_IDS;
+        let removed = 0;
+        for (const k of seenIncidentIds) {
+          if (removed++ >= excess) break;
+          seenIncidentIds.delete(k);
+        }
+      }
+      seenDirty = true;
+      return true;
+    };
+
     if (!initialized && incidents.length > 0) {
       const latest = incidents[0];
       const ageMin = latest.triggeredAt ? (Date.now() - Date.parse(latest.triggeredAt)) / 60000 : 999;
-      if (ageMin <= 120) {
+      if (latest.id && !seenIncidentIds.has(latest.id) && ageMin <= 120) {
         const msg = formatIncidentPopup(latest);
         showToast(msg.title, msg.body, latest.direction === 'down');
       }
     }
-    for (const inc of incidents) {
-      if (!seenIncidentIds.has(inc.id)) {
-        seenIncidentIds.add(inc.id);
-        if (initialized) {
-          const msg = formatIncidentPopup(inc);
-          fireAlert(msg.title, msg.body, inc.direction === 'down');
-        }
+    for (const inc of [...incidents].reverse()) {
+      if (!inc?.id) continue;
+      if (markSeen(inc.id) && initialized) {
+        const msg = formatIncidentPopup(inc);
+        fireAlert(msg.title, msg.body, inc.direction === 'down');
       }
     }
+    if (seenDirty) saveSeenIds(seenIncidentIds);
     initialized = true;
   }
 
@@ -342,6 +389,7 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
         webhookEnabled: Boolean(els.webhookEnabled?.checked)
       };
       await api('/api/macro/config', { method: 'PUT', body: JSON.stringify(payload) });
+      configDirty = false;
       showToast('监控配置已保存', `日阈值 ±${payload.dailyPctThreshold}% · 15分钟阈值 ±${payload.spikePctThreshold}%`, false);
     } catch (err) {
       showToast('保存失败', err.message, true);
