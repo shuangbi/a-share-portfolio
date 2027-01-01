@@ -1498,7 +1498,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
 
   // --- Intraday VWAP + RSI5/RSI14 Strategy API ---
-  if (pathname === '/api/intraday' && req.method === 'GET') {
+  if (pathname === '/api/strategies/intraday' && req.method === 'GET') {
     const sym = normalizeSymbol(parsedUrl.searchParams.get('symbol') || 'sh600519');
     const period = parsedUrl.searchParams.get('period') === '5m' ? '5m' : '1m';
     if (!sym) return sendJson(res, 400, { error: 'Invalid symbol' });
