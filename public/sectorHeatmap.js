@@ -202,14 +202,16 @@ export function initSectorHeatmap({ showToast, addToWatchlist, openKlineModal })
             ? '新浪财经直连'
             : data.source === 'python_tdx'
               ? 'Python TDX'
-              : '模拟行情';
+              : data.source === 'no_data'
+                ? 'no_data'
+                : (data.source || 'no_data');
       const timeStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       hasLoadedOnce = true;
       lastSuccessTimeStr = timeStr;
       els.statusMeta.textContent = `数据源：${srcLabel} · 展示 ${sectors.length} / 共 ${data.totalCount ?? sectors.length} 个行业板块 · 更新于 ${timeStr}`;
 
       if (!sectors.length) {
-        els.grid.innerHTML = '<div class="empty-state">暂无满足市值条件的板块</div>';
+        els.grid.innerHTML = `<div class="empty-state">${data.source === 'no_data' ? '暂无可用板块数据 (no_data)' : '暂无满足市值条件的板块'}</div>`;
         return;
       }
 
@@ -336,12 +338,16 @@ export function initSectorHeatmap({ showToast, addToWatchlist, openKlineModal })
         ? '东方财富'
         : intraday?.source === 'shenwan_weighted'
           ? '申万成分加权分时'
-          : '模拟';
-      els.sectorMeta.textContent = `数据源：${intradaySrcLabel}`;
+          : intraday?.source === 'no_data'
+            ? 'no_data'
+            : (intraday?.source || 'no_data');
+      const stocksSrcLabel = stocksData?.source === 'no_data' ? ' · 成分 no_data' : '';
+      els.sectorMeta.textContent = `数据源：${intradaySrcLabel}${stocksSrcLabel}`;
       renderSectorIntradaySvg(els.intradayChart, intraday);
 
       const stocks = Array.isArray(stocksData?.stocks) ? stocksData.stocks : [];
       lastSectorStocks = stocks;
+      lastSectorStocksSource = stocksData?.source || '';
       renderSectorStocksTable();
     } catch (err) {
       const msg = err?.message || '请求失败';
@@ -356,6 +362,7 @@ export function initSectorHeatmap({ showToast, addToWatchlist, openKlineModal })
   }
 
   let lastSectorStocks = [];
+  let lastSectorStocksSource = '';
   let hmSort = { key: 'changePct', dir: 'desc' };
 
   function renderSectorStocksTable() {
@@ -374,7 +381,7 @@ export function initSectorHeatmap({ showToast, addToWatchlist, openKlineModal })
       if (ind) ind.textContent = isAct ? (hmSort.dir === 'asc' ? '▲' : '▼') : '';
     });
     if (!sorted.length) {
-      els.stocksTbody.innerHTML = '<tr><td colspan="5" class="empty-state">暂无成份股数据</td></tr>';
+      els.stocksTbody.innerHTML = `<tr><td colspan="5" class="empty-state">${lastSectorStocksSource === 'no_data' ? '暂无成份股数据 (no_data)' : '暂无成份股数据'}</td></tr>`;
       return;
     }
     els.stocksTbody.innerHTML = sorted.map(st => {
