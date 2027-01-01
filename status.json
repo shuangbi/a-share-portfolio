@@ -1,18 +1,78 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T15:30:00+08:00",
+  "updated_at": "2027-01-01T15:35:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "B07已交付待审查（gemini/analytics-no-sim-in-results）",
-      "bubble": "B07已交付待审查",
-      "progress_note": "已完成任务 #17 gemini/analytics-no-sim-in-results（B07）：改动 screenerEngine.js、digestEngine.js、sectorEngine.js、public/screenerDigest.js、public/sectorHeatmap.js、status.json。1）screenerEngine.js 移除 buildCandidateQuotes 中 stepSimQuote 补齐，排除 sim/no_data/无效价行情与 sim/no_data K线，needRs10 遇模拟/缺失沪指K线跳过，逐行补如实 source 与可选 klineSource，全断返回 source:'no_data'、scannedCount:0、matchedCount:0、results:[]。2）digestEngine.js 移除 stepSimQuote 回退，指数/持仓/自选/广度缺失或 sim 标 no_data 并排除市值盈亏计算，持仓行逐行补 source，全持仓无行情时 totalAssets/marketValue/dayPnl/totalPnl/收益率均为 null 且 source:'no_data'，Markdown 与前端卡片/空态如实展示 no_data。3）sectorEngine.js 移除 fetchSectorStocks 中 Math.random 兜底，全失败返回 source:'no_data'、stocks:[]，各实时源过滤无效价并逐行补 source；public/sectorHeatmap.js 将 no_data 文案改为 no_data（不再误标模拟行情/模拟）。未删模拟函数本身、未动 K线/分时缓存模拟回退、未改前端布局。严格未运行任何 shell 命令、未 commit/push，未做语法与运行时实测，待劳拉 mock 三源全断复测与审查。",
+      "status": "组合风险分析已交付待审查（gemini/analytics-portfolio-risk）",
+      "bubble": "风险分析已交付待审查",
+      "progress_note": "已完成任务 #15 gemini/analytics-portfolio-risk（艾达任务单）：新增 portfolioRiskEngine.js 与 public/portfolioRisk.js，在 server.js 新增只读接口 GET /api/portfolio/risk，在 public/index.html 持仓页新增风险分析面板，在 public/styles.css 沿用现有变量补充最小样式，在 public/app.js 完成挂载与隐私显隐同步。1）集中度 Top1/3/5 占比 + HHI（0-10000 市值权重，无行情/sim/no_data 按成本回退并标注，无行情且无成本排除分母）；2）行业暴露复用已有申万一/二级映射聚合，无映射归未分类并标注；3）最大回撤读取 data/reports/*.json 历史简报总资产序列（过滤 no_data/sim/partial 防假回撤），有效点少于 2 个明确返回 status:'no_data' 且所有指标为 null 不编造。未改任何既有接口形状、未运行 shell 命令、未 commit/push，已在 status.json 记录构造手算用例期望，待劳拉审查与实测。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-portfolio-risk",
+      "title": "【Ada提议】组合风险分析：持仓页集中度(Top1/3/5+HHI)、申万行业暴露(未分类标注)与历史简报最大回撤(不足明确no_data)（未运行 shell，待劳拉审查与实测）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "branch": "gemini/analytics-portfolio-risk",
+      "changes": [
+        "portfolioRiskEngine.js（新增）：纯只读分析引擎，导出 buildSymbolSectorMap、valueHoldings、computeConcentration、computeSectorExposure、extractNavSeriesFromReports、computeMaxDrawdown、loadNavSeriesFromDigestReports、analyzePortfolioRisk。集中度采用市值权重（排除 sim/no_data/非正价行情并按成本回退且标 isCostFallback；无行情且成本<=0 单独归入 unvalued 排除分母），计算 Top1/3/5、HHI(0-10000)、hhiNormalized(0-1)、effectiveN 与集中度等级；行业暴露复用 sectorEngine.loadShenwanSectors() 一/二级映射（首命中为准），无映射归 UNCLASSIFIED/未分类；最大回撤只读 data/reports/*.json 历史简报总资产（过滤 no_data/sim/partial），按日去重升序，有效点 <2 明确返回 status:'no_data' 且指标全 null。",
+        "server.js：新增只读接口 GET /api/portfolio/risk，调用 readPortfolio()、fetchLiveQuotesMultiSource()（live.source==='sim' 时传空 Map）、loadShenwanSectors()、loadNavSeriesFromDigestReports() 与 analyzePortfolioRisk()，不改动任何既有接口形状。",
+        "public/portfolioRisk.js（新增）：持仓页风险视图 ES 模块，使用独立 esc() 转义、isFiniteNum/fmtNum/fmtPct/fmtMoney 空值兜底、请求竞态守卫与 15s 自动节流；跟随隐藏总市值隐私开关；点击持仓 chip 可直达 K 线（stopPropagation 防重复触发）；回撤不足时显式展示 no_data 与当前/所需点数。",
+        "public/index.html：在 #tab-holdings 持仓表下方新增 #portfolio-risk-panel（沿用 sub-panel-card / sub-section-title / btn-xs）。",
+        "public/styles.css：末尾沿用现有 CSS 变量补充 .risk-* 最小样式。",
+        "public/app.js：挂载 initPortfolioRisk，在 applyMarketValueVisibility() 同步隐私显隐，在 renderAll() 中按组合签名节流刷新。"
+      ],
+      "not_changed": [
+        "未修改任何既有接口路径或响应形状",
+        "未修改 digestEngine.js、sectorEngine.js、portfolioStore.js",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "test_cases": [
+        {
+          "name": "用例1：集中度 Top1/3/5 + HHI（6只实时市值持仓）",
+          "input": "holdings=[A:100股@400(tencent), B:100股@250(tencent), C:100股@150(tencent), D:100股@100(tencent), E:100股@50(tencent), F:100股@50(tencent)]",
+          "expected": "totalMarketValue=100000，权重=[40%,25%,15%,10%,5%,5%]，top1Pct=40，top3Pct=80(top3Count=3)，top5Pct=95(top5Count=5)，hhi=2600(0.16+0.0625+0.0225+0.01+0.0025+0.0025=0.26*10000)，hhiNormalized=0.26，effectiveN=3.85(1/0.26=3.846...)，level='high'('较集中')，valuationSource='live'，costFallbackCount=0。",
+          "executed": false
+        },
+        {
+          "name": "用例2：无行情按成本回退标注 + sim/no_data 拒收 + 无价持仓排除",
+          "input": "holdings=[A(sh600519):100股,avgCost=200,live=300(tencent); B(sz300750):200股,avgCost=50,quote={source:'sim',price:999}; C(sh600036):100股,avgCost=0,quote缺失]",
+          "expected": "A 按现价计 30000(isCostFallback=false)；B 拒收 sim 回退成本计 10000(isCostFallback=true, priceSource='cost_fallback')；C 归入 unvalued 排除分母。totalMarketValue=40000，A 占 75%、B 占 25%，top1Pct=75，top3Pct=100(top3Count=2)，top5Pct=100(top5Count=2)，hhi=6250(0.5625+0.0625=0.625*10000)，effectiveN=1.6，level='very_high'('高度集中')，valuationSource='partial_cost_fallback'，costFallbackCount=1，costFallbackSymbols=['sz300750']，unvaluedCount=1，unvaluedSymbols=['sh600036']。",
+          "executed": false
+        },
+        {
+          "name": "用例3：行业暴露（申万一级映射聚合 + 无映射归未分类）",
+          "input": "sh600519(贵州茅台,市值50000) + sz000858(五粮液,市值20000) + sh609999(未映射代码,市值30000)，sectors=SHENWAN_L2_SECTORS",
+          "expected": "sectorExposure.status='partial'，mappedCount=2，unmappedCount=1，unmappedValue=30000，unmappedPct=30，unmappedSymbols=['sh609999']；items 按市值降序：[0]={code:'食品饮料',name:'食品饮料',value:70000,weightPct:70,count:2,isUnclassified:false}，[1]={code:'UNCLASSIFIED',name:'未分类',value:30000,weightPct:30,count:1,isUnclassified:true}。",
+          "executed": false
+        },
+        {
+          "name": "用例4：最大回撤（正常多日序列 & 已修复变体）",
+          "input": "4a) [{2026-12-21:100000},{2026-12-22:120000},{2026-12-23:90000},{2026-12-24:108000}]；4b) 尾部追加 {2026-12-25:125000}",
+          "expected": "4a) status='ok'，pointCount=4，hasDrawdown=true，maxDrawdownPct=-25，maxDrawdownAmount=-30000，peakDate='2026-12-22'(120000)，troughDate='2026-12-23'(90000)，currentDrawdownPct=-10，totalReturnPct=8，recovered=false，recoveryDate=null；4b) maxDrawdownPct 仍为 -25，recovered=true，recoveryDate='2026-12-25'，currentDrawdownPct=0，currentPeakDate='2026-12-25'(125000)，totalReturnPct=25。",
+          "executed": false
+        },
+        {
+          "name": "用例5：最大回撤序列不足明确 no_data（并过滤 no_data/sim/partial）",
+          "input": "reports=[{2026-12-28:100000,source:'tencent'},{2026-12-29:null,source:'no_data'},{2026-12-30:80000,source:'partial'},{2026-12-31:50000,source:'sim'}]",
+          "expected": "extractNavSeriesFromReports 仅保留 2026-12-28（1个点）；computeMaxDrawdown 返回 status='no_data'，pointCount=1，minRequiredPoints=2，maxDrawdownPct/maxDrawdownAmount/currentDrawdownPct/totalReturnPct/peakDate/troughDate/recovered 均为 null（0 个有效点同理返 status='no_data'，pointCount=0）。",
+          "executed": false
+        },
+        {
+          "name": "用例6：等权集中度边界 & 空仓边界",
+          "input": "6a) 4只等权各25000；6b) holdings=[], cash=50000",
+          "expected": "6a) top1Pct=25，top3Pct=75，top5Pct=100(top5Count=4)，hhi=2500，effectiveN=4，level='high'('较集中')；6b) valuationSource='empty'，totalMarketValue=0，totalAssets=50000，concentration.status='no_data'，sectorExposure.status='no_data'，无 NaN/除零。",
+          "executed": false
+        }
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell 命令（未执行 node 语法检查、单元测试或浏览器实测），未 commit/push，待劳拉验收与实测。"
+    },
     {
       "id": "analytics-no-sim-in-results",
       "title": "【Ada第一批1】B07 模拟/随机数据退出选股结果、简报盈亏与板块成分（缺失标 no_data 并排除计算，未运行 shell，待劳拉审查与 mock 复测）",
