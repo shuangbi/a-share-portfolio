@@ -22,8 +22,17 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function isFiniteNum(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
+function fmtNum(v, digits = 2, fallback = '—') {
+  return isFiniteNum(v) ? Number(v).toFixed(digits) : fallback;
+}
+
 function fmtMoney(v, sign = false) {
-  const n = Number(v) || 0;
+  if (!isFiniteNum(v)) return '—';
+  const n = Number(v);
   const abs = Math.abs(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (sign) return n > 0 ? `+¥${abs}` : n < 0 ? `-¥${abs}` : `¥${abs}`;
   return n < 0 ? `-¥${abs}` : `¥${abs}`;
@@ -94,7 +103,7 @@ function renderPriorCandlesSvg(container, candles) {
     const p = minP + (span * g) / 3;
     const y = toY(p);
     svg += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(148,163,184,0.12)" stroke-dasharray="3,3"/>`;
-    svg += `<text x="${w - padR + 4}" y="${y + 3}" fill="#94a3b8" font-size="9" class="mono">${p.toFixed(2)}</text>`;
+    svg += `<text x="${w - padR + 4}" y="${y + 3}" fill="#94a3b8" font-size="9" class="mono">${fmtNum(p)}</text>`;
   }
 
   candles.forEach((c, i) => {
@@ -137,9 +146,9 @@ function renderReplaySvg(container, session, currentIdx, trades) {
   let svg = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="210">`;
   const yRef = toY(session.prevClose);
   svg += `<line x1="${padL}" y1="${yRef}" x2="${w - padR}" y2="${yRef}" stroke="rgba(148,163,184,0.35)" stroke-dasharray="4,3"/>`;
-  svg += `<text x="${w - padR + 4}" y="${yRef + 3}" fill="#94a3b8" font-size="9" class="mono">${session.prevClose.toFixed(2)}</text>`;
-  svg += `<text x="${w - padR + 4}" y="${padT + 8}" fill="var(--up)" font-size="9" class="mono">${maxP.toFixed(2)}</text>`;
-  svg += `<text x="${w - padR + 4}" y="${h - padB}" fill="var(--down)" font-size="9" class="mono">${minP.toFixed(2)}</text>`;
+  svg += `<text x="${w - padR + 4}" y="${yRef + 3}" fill="#94a3b8" font-size="9" class="mono">${fmtNum(session.prevClose)}</text>`;
+  svg += `<text x="${w - padR + 4}" y="${padT + 8}" fill="var(--up)" font-size="9" class="mono">${fmtNum(maxP)}</text>`;
+  svg += `<text x="${w - padR + 4}" y="${h - padB}" fill="var(--down)" font-size="9" class="mono">${fmtNum(minP)}</text>`;
 
   const vwapPts = visible.map((p, i) => `${toX(i).toFixed(1)},${toY(p.vwap || p.close).toFixed(1)}`).join(' ');
   const pricePts = visible.map((p, i) => `${toX(i).toFixed(1)},${toY(p.close).toFixed(1)}`).join(' ');
@@ -172,6 +181,7 @@ export function initT0Trainer({ showToast }) {
   let revealIdentity = false;
   let settled = false;
   let account = null;
+  let lastHistoryOkStr = '';
 
   const els = {
     subWork: document.getElementById('t0-subtab-work'),
@@ -220,38 +230,45 @@ export function initT0Trainer({ showToast }) {
   function renderWorkbench() {
     if (!session || !account) return;
 
+    const limits = session.priceLimits || {};
+    const limitPct = limits.limitPct ?? '—';
     const showName = settled || revealIdentity || session.mode === 'custom';
     els.identityBadge.textContent = showName
-      ? `${session.stockName} (${session.code}) · ${session.tradeDate} · ${session.source}`
-      : `双盲隐藏 · 神秘个股 (??????) · 涨跌停 ±${session.priceLimits.limitPct}%`;
+      ? `${session.stockName || '—'} (${session.code || '—'}) · ${session.tradeDate || '—'} · ${session.source || '—'}`
+      : `双盲隐藏 · 神秘个股 (??????) · 涨跌停 ±${limitPct}%`;
     els.btnReveal.classList.toggle('hidden', showName);
 
-    const bar = session.points[barIdx];
-    const chgPct = session.prevClose > 0 ? ((bar.close - session.prevClose) / session.prevClose) * 100 : 0;
-    const chgCls = chgPct > 0 ? 'up' : chgPct < 0 ? 'down' : 'flat';
+    const bar = session.points?.[barIdx];
+    if (!bar) return;
+    const hasPrev = isFiniteNum(session.prevClose) && Number(session.prevClose) > 0;
+    const hasClose = isFiniteNum(bar.close);
+    const chgPct = hasPrev && hasClose ? ((Number(bar.close) - Number(session.prevClose)) / Number(session.prevClose)) * 100 : null;
+    const chgCls = chgPct === null ? 'flat' : chgPct > 0 ? 'up' : chgPct < 0 ? 'down' : 'flat';
 
-    els.replayMeta.textContent = `${barIdx + 1} / ${session.points.length} · ${bar.t.slice(-5)}`;
+    const barTime = String(bar.t || '').slice(-5) || '—';
+    els.replayMeta.textContent = `${barIdx + 1} / ${session.points.length} · ${barTime}`;
     els.barReadout.innerHTML = `
-      现价 <strong class="${chgCls}">¥${bar.close.toFixed(2)} (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)</strong>
-      · VWAP ¥${Number(bar.vwap).toFixed(2)}
-      · RSI5 ${bar.rsi5 ?? '--'} / RSI14 ${bar.rsi14 ?? '--'}
+      现价 <strong class="${chgCls}">${hasClose ? `¥${fmtNum(bar.close)}` : '—'} (${chgPct !== null ? `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%` : '—'})</strong>
+      · VWAP ${isFiniteNum(bar.vwap) ? `¥${fmtNum(bar.vwap)}` : '—'}
+      · RSI5 ${bar.rsi5 ?? '—'} / RSI14 ${bar.rsi14 ?? '—'}
     `;
 
     renderReplaySvg(els.replayChart, session, barIdx, account.trades);
 
     els.accountStats.innerHTML = `
       <span>可用现金: <strong>${fmtMoney(account.cash)}</strong></span>
-      <span>可卖底仓: <strong>${account.availableSellShares}</strong> 股</span>
-      <span>今日买入(T+1锁定): <strong>${account.todayBuyShares}</strong> 股</span>
-      <span>涨跌停: <strong class="up">${session.priceLimits.upLimit.toFixed(2)}</strong> / <strong class="down">${session.priceLimits.downLimit.toFixed(2)}</strong></span>
+      <span>可卖底仓: <strong>${account.availableSellShares ?? '—'}</strong> 股</span>
+      <span>今日买入(T+1锁定): <strong>${account.todayBuyShares ?? '—'}</strong> 股</span>
+      <span>涨跌停: <strong class="up">${fmtNum(limits.upLimit)}</strong> / <strong class="down">${fmtNum(limits.downLimit)}</strong></span>
     `;
 
     const m = computeT0Metrics(account, session.prevClose, bar.close);
     const t0Cls = m.t0Pnl > 0 ? 'up' : m.t0Pnl < 0 ? 'down' : 'flat';
     const holdCls = m.holdPnl > 0 ? 'up' : m.holdPnl < 0 ? 'down' : 'flat';
+    const t0RetTxt = isFiniteNum(m.t0ReturnPct) ? `${Number(m.t0ReturnPct) >= 0 ? '+' : ''}${m.t0ReturnPct}%` : '—';
     els.metricsGrid.innerHTML = `
-      <div class="digest-mini-card"><div class="muted" style="font-size:11px;">做T净收益</div><div class="mono ${t0Cls}" style="font-weight:700;">${fmtMoney(m.t0Pnl, true)} (${m.t0ReturnPct >= 0 ? '+' : ''}${m.t0ReturnPct}%)</div></div>
-      <div class="digest-mini-card"><div class="muted" style="font-size:11px;">每股降本</div><div class="mono ${t0Cls}" style="font-weight:700;">¥${m.costReductionPerShare.toFixed(3)}/股</div></div>
+      <div class="digest-mini-card"><div class="muted" style="font-size:11px;">做T净收益</div><div class="mono ${t0Cls}" style="font-weight:700;">${fmtMoney(m.t0Pnl, true)} (${t0RetTxt})</div></div>
+      <div class="digest-mini-card"><div class="muted" style="font-size:11px;">每股降本</div><div class="mono ${t0Cls}" style="font-weight:700;">${isFiniteNum(m.costReductionPerShare) ? `¥${fmtNum(m.costReductionPerShare, 3)}/股` : '—'}</div></div>
       <div class="digest-mini-card"><div class="muted" style="font-size:11px;">持股不动</div><div class="mono ${holdCls}" style="font-weight:700;">${fmtMoney(m.holdPnl, true)}</div></div>
       <div class="digest-mini-card"><div class="muted" style="font-size:11px;">规费合计</div><div class="mono" style="font-weight:700;">${fmtMoney(m.totalFees)}</div></div>
     `;
@@ -261,11 +278,11 @@ export function initT0Trainer({ showToast }) {
     } else {
       els.fillsTbody.innerHTML = [...account.trades].reverse().map(t => `
         <tr>
-          <td class="mono">${esc(t.t.slice(-5))}</td>
+          <td class="mono">${esc(String(t.t || '').slice(-5) || '—')}</td>
           <td><span class="pct-pill ${t.side === 'BUY' ? 'up' : 'down'}">${t.side === 'BUY' ? '买入' : '卖出'}</span></td>
-          <td class="num mono">${t.price.toFixed(2)}</td>
-          <td class="num mono">${t.quantity}</td>
-          <td class="num mono">${t.fee.toFixed(2)}</td>
+          <td class="num mono">${fmtNum(t.price)}</td>
+          <td class="num mono">${t.quantity ?? '—'}</td>
+          <td class="num mono">${fmtNum(t.fee)}</td>
         </tr>
       `).join('');
     }
@@ -286,13 +303,17 @@ export function initT0Trainer({ showToast }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '抽题失败');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data || !Array.isArray(data.points) || !data.points.length) {
+        throw new Error('抽题返回分时数据为空');
+      }
 
       session = data;
       barIdx = Math.min(14, session.points.length - 1);
       const baseShares = 2000;
-      const baseCash = round(Math.max(80000, session.prevClose * baseShares), 0);
+      const prevCloseNum = isFiniteNum(session.prevClose) ? Number(session.prevClose) : 0;
+      const baseCash = round(Math.max(80000, prevCloseNum * baseShares), 0);
       account = {
         initialBaseShares: baseShares,
         initialCash: baseCash,
@@ -304,7 +325,7 @@ export function initT0Trainer({ showToast }) {
         trades: []
       };
 
-      els.priorMeta.textContent = `昨收 ¥${session.prevClose.toFixed(2)} · 涨跌停 ±${session.priceLimits.limitPct}%`;
+      els.priorMeta.textContent = `昨收 ${isFiniteNum(session.prevClose) ? `¥${fmtNum(session.prevClose)}` : '—'} · 涨跌停 ±${session.priceLimits?.limitPct ?? '—'}%`;
       renderPriorCandlesSvg(els.priorChart, session.priorDailyCandles);
       renderWorkbench();
       showToast('已发题', mode === 'blind' ? '双盲题目已就绪，请开始盘中做T' : `${session.stockName} (${session.tradeDate}) 已加载`);
@@ -326,7 +347,7 @@ export function initT0Trainer({ showToast }) {
     const dayChangePct = session.prevClose > 0 ? round(((closePrice - session.prevClose) / session.prevClose) * 100, 2) : 0;
 
     try {
-      await fetch('/api/t0/records', {
+      const res = await fetch('/api/t0/records', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -352,10 +373,14 @@ export function initT0Trainer({ showToast }) {
           trades: account.trades
         })
       });
-      showToast('收盘结算完成', `揭晓：${session.stockName} (${session.code}) · 做T净收益 ${fmtMoney(m.t0Pnl, true)}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || `HTTP ${res.status}`);
+      }
+      showToast('收盘结算完成', `揭晓：${session.stockName || '—'} (${session.code || '—'}) · 做T净收益 ${fmtMoney(m.t0Pnl, true)}`);
       await loadHistory();
     } catch (err) {
-      showToast('保存战绩失败', err.message, true);
+      showToast('保存战绩失败', err?.message || '请求失败', true);
     }
   }
 
@@ -418,17 +443,20 @@ export function initT0Trainer({ showToast }) {
   async function loadHistory() {
     try {
       const res = await fetch('/api/t0/records');
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data || typeof data !== 'object') throw new Error('响应格式异常');
+      lastHistoryOkStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       const s = data.summary || {};
       const t0Cls = s.totalT0Pnl > 0 ? 'up' : s.totalT0Pnl < 0 ? 'down' : 'flat';
       els.histSummary.innerHTML = `
-        <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计场次</div><div class="mono" style="font-weight:700;">${s.totalSessions ?? 0} 场</div></div>
-        <div class="digest-mini-card"><div class="muted" style="font-size:11px;">做T胜率</div><div class="mono" style="font-weight:700;">${s.winRate ?? 0}%</div></div>
+        <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计场次</div><div class="mono" style="font-weight:700;">${s.totalSessions ?? '—'} 场</div></div>
+        <div class="digest-mini-card"><div class="muted" style="font-size:11px;">做T胜率</div><div class="mono" style="font-weight:700;">${s.winRate ?? '—'}%</div></div>
         <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计做T净收益</div><div class="mono ${t0Cls}" style="font-weight:700;">${fmtMoney(s.totalT0Pnl, true)}</div></div>
-        <div class="digest-mini-card"><div class="muted" style="font-size:11px;">总成交 / 规费</div><div class="mono" style="font-weight:700;">${s.totalTrades ?? 0} 笔 / ${fmtMoney(s.totalFees)}</div></div>
+        <div class="digest-mini-card"><div class="muted" style="font-size:11px;">总成交 / 规费</div><div class="mono" style="font-weight:700;">${s.totalTrades ?? '—'} 笔 / ${fmtMoney(s.totalFees)}</div></div>
       `;
 
-      const rows = data.records || [];
+      const rows = Array.isArray(data.records) ? data.records : [];
       if (!rows.length) {
         els.histTbody.innerHTML = '<tr><td colspan="9" class="empty-state">暂无历史做T战绩</td></tr>';
       } else {
@@ -437,12 +465,12 @@ export function initT0Trainer({ showToast }) {
           const c2 = r.holdPnl > 0 ? 'up' : r.holdPnl < 0 ? 'down' : 'flat';
           return `
             <tr>
-              <td class="mono">${esc(r.tradeDate)}</td>
-              <td><strong>${esc(r.stockName)}</strong> <span class="muted mono">${esc(r.tsCode)}</span></td>
+              <td class="mono">${esc(r.tradeDate || '—')}</td>
+              <td><strong>${esc(r.stockName || '—')}</strong> <span class="muted mono">${esc(r.tsCode || '—')}</span></td>
               <td><span class="badge badge-neutral">${r.mode === 'blind' ? '双盲' : '指定'}</span></td>
-              <td class="num mono">${r.tradeCount}</td>
+              <td class="num mono">${r.tradeCount ?? '—'}</td>
               <td class="num mono ${c1}">${fmtMoney(r.t0Pnl, true)}</td>
-              <td class="num mono ${c1}">¥${Number(r.costReductionPerShare || 0).toFixed(3)}</td>
+              <td class="num mono ${c1}">${isFiniteNum(r.costReductionPerShare) ? `¥${fmtNum(r.costReductionPerShare, 3)}` : '—'}</td>
               <td class="num mono ${c2}">${fmtMoney(r.holdPnl, true)}</td>
               <td class="num mono">${fmtMoney(r.totalFees)}</td>
               <td class="actions-col"><button class="btn btn-danger-ghost btn-xs t0-del-rec" data-id="${esc(r.id)}">删</button></td>
@@ -450,8 +478,13 @@ export function initT0Trainer({ showToast }) {
           `;
         }).join('');
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      const errMsg = err?.message || '请求失败';
+      const lastOkNote = lastHistoryOkStr ? `（上次成功 ${lastHistoryOkStr}）` : '';
+      if (els.histTbody) {
+        els.histTbody.innerHTML = `<tr><td colspan="9" class="empty-state">加载历史战绩失败：${esc(errMsg)}${esc(lastOkNote)}</td></tr>`;
+      }
+      showToast('加载战绩失败', `${errMsg}${lastOkNote}`, true);
     }
   }
 
@@ -517,13 +550,23 @@ export function initT0Trainer({ showToast }) {
   els.histTbody?.addEventListener('click', async e => {
     const btn = e.target.closest('.t0-del-rec');
     if (!btn) return;
-    await fetch(`/api/t0/records/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
-    await loadHistory();
+    try {
+      const res = await fetch(`/api/t0/records/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await loadHistory();
+    } catch (err) {
+      showToast('删除战绩失败', err?.message || '请求失败', true);
+    }
   });
 
   els.btnClearHist?.addEventListener('click', async () => {
-    await fetch('/api/t0/records', { method: 'DELETE' });
-    await loadHistory();
+    try {
+      const res = await fetch('/api/t0/records', { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await loadHistory();
+    } catch (err) {
+      showToast('清空战绩失败', err?.message || '请求失败', true);
+    }
   });
 
   window.addEventListener('keydown', e => {

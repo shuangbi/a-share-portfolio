@@ -10,13 +10,23 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function isFiniteNum(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
+function fmtNum(v, digits = 2, fallback = '—') {
+  return isFiniteNum(v) ? Number(v).toFixed(digits) : fallback;
+}
+
 function fmtPct(v) {
-  const n = Number(v) || 0;
+  if (!isFiniteNum(v)) return '—';
+  const n = Number(v);
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
 function pctClass(v) {
-  const n = Number(v) || 0;
+  if (!isFiniteNum(v)) return 'flat-text';
+  const n = Number(v);
   if (n > 0) return 'up-text';
   if (n < 0) return 'down-text';
   return 'flat-text';
@@ -73,6 +83,8 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
   }
 
   let initialized = false;
+  let hasLoadedOnce = false;
+  let lastSuccessTimeStr = '';
   let configDirty = false;
   const seenIncidentIds = new Set(loadSeenIds());
 
@@ -87,8 +99,9 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
       headers: { 'Content-Type': 'application/json' },
       ...opts
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (!data || typeof data !== 'object') throw new Error('响应格式异常');
     return data;
   }
 
@@ -112,12 +125,12 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
       }
     }
 
-    const quotes = data.quotes || [];
-    const presets = data.presets || [];
-    const news = data.news || [];
+    const quotes = Array.isArray(data.quotes) ? data.quotes : [];
+    const presets = Array.isArray(data.presets) ? data.presets : [];
+    const news = Array.isArray(data.news) ? data.news : [];
 
     const quoteSources = [...new Set(quotes.map(q => q.source).filter(s => s && s !== 'no_data'))];
-    const noDataItems = quotes.filter(q => q.source === 'no_data' || q.price === null);
+    const noDataItems = quotes.filter(q => q.source === 'no_data' || !isFiniteNum(q.price));
     const simItems = quotes.filter(q => q.source === 'sim');
     const macroLevel = quotes.length === 0 || data.source === 'no_data' || data.source === 'sim'
       ? 'error'
@@ -126,33 +139,36 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
       label: '全球宏观/亚太',
       sources: quoteSources.length ? quoteSources : [data.source || 'no_data'],
       level: macroLevel,
-      detail: noDataItems.length > 0 ? `${noDataItems.map(x => x.name).join(',')} No Data` : ''
+      detail: noDataItems.length > 0 ? `${noDataItems.map(x => x.name || '—').join(',')} No Data` : ''
     });
-    const incidents = data.incidents || [];
+    const incidents = Array.isArray(data.incidents) ? data.incidents : [];
     const activeIds = new Set((cfg.assets || quotes).map(a => a.id));
     if (els.countBadge) els.countBadge.textContent = String(incidents.length);
 
     if (els.presetsRow) {
       els.presetsRow.innerHTML = presets.map(p => {
         const added = activeIds.has(p.id);
-        return `<button type="button" class="chip-btn macro-preset-btn" data-id="${esc(p.id)}" data-secid="${esc(p.secid)}" ${added ? 'disabled' : ''}>${added ? '✓ ' : '+ '}${esc(p.name)}</button>`;
+        return `<button type="button" class="chip-btn macro-preset-btn" data-id="${esc(p.id)}" data-secid="${esc(p.secid)}" ${added ? 'disabled' : ''}>${added ? '✓ ' : '+ '}${esc(p.name || p.id || '—')}</button>`;
       }).join('');
     }
 
+    const timeStr = data.lastPollAt
+      ? new Date(data.lastPollAt).toLocaleTimeString('zh-CN', { hour12: false })
+      : (lastSuccessTimeStr || '—');
+    lastSuccessTimeStr = data.lastPollAt ? timeStr : (lastSuccessTimeStr || new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+    hasLoadedOnce = true;
+
     if (els.meta) {
-      const timeStr = data.lastPollAt
-        ? new Date(data.lastPollAt).toLocaleTimeString('zh-CN', { hour12: false })
-        : '--';
-      els.meta.textContent = `数据源: ${data.source || '--'} · 最近更新: ${timeStr} · 监控 ${quotes.length} 项全球资产`;
+      els.meta.textContent = `数据源: ${data.source || '—'} · 最近更新: ${timeStr} · 监控 ${quotes.length} 项全球资产`;
     }
 
     if (els.quotesGrid) {
       els.quotesGrid.innerHTML = quotes.map(q => {
-        if (q.source === 'no_data' || q.price === null) {
+        if (q.source === 'no_data' || !isFiniteNum(q.price)) {
           return `
             <div class="macro-card">
               <div class="macro-card-head">
-                <div><strong>${esc(q.name)}</strong> <span class="scr-tag" style="margin-left:4px;">${esc(q.category)}</span></div>
+                <div><strong>${esc(q.name || '—')}</strong> <span class="scr-tag" style="margin-left:4px;">${esc(q.category || '—')}</span></div>
                 <span class="mono muted">No Data</span>
               </div>
               <div class="macro-price-row mono"><span class="macro-price muted">No Data</span></div>
@@ -160,20 +176,22 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
             </div>
           `;
         }
-        const isHot = Math.abs(q.changePct) >= (cfg.dailyPctThreshold || 1.5)
-          || Math.abs(q.spike15mPct || 0) >= (cfg.spikePctThreshold || 0.8);
+        const chgVal = isFiniteNum(q.changePct) ? Number(q.changePct) : 0;
+        const spikeVal = isFiniteNum(q.spike15mPct) ? Number(q.spike15mPct) : 0;
+        const isHot = Math.abs(chgVal) >= (cfg.dailyPctThreshold || 1.5)
+          || Math.abs(spikeVal) >= (cfg.spikePctThreshold || 0.8);
         return `
           <div class="macro-card ${isHot ? 'hot' : ''}">
             <div class="macro-card-head">
               <div>
-                <strong>${esc(q.name)}</strong>
-                <span class="scr-tag" style="margin-left:4px;">${esc(q.category)}</span>
+                <strong>${esc(q.name || '—')}</strong>
+                <span class="scr-tag" style="margin-left:4px;">${esc(q.category || '—')}</span>
               </div>
               <span class="mono ${pctClass(q.changePct)}" style="font-weight:700;">${fmtPct(q.changePct)}</span>
             </div>
             <div class="macro-price-row mono">
-              <span class="macro-price">${q.id === 'USDCNH' ? Number(q.price).toFixed(4) : Number(q.price).toFixed(2)}</span>
-              <span class="muted" style="font-size:11px;">15m: <span class="${pctClass(q.spike15mPct)}">${fmtPct(q.spike15mPct || 0)}</span></span>
+              <span class="macro-price">${fmtNum(q.price, q.id === 'USDCNH' ? 4 : 2)}</span>
+              <span class="muted" style="font-size:11px;">15m: <span class="${pctClass(q.spike15mPct)}">${fmtPct(q.spike15mPct)}</span></span>
             </div>
             <div class="muted macro-impact">${esc(q.impactHint || '')}</div>
             <div class="btn-row" style="margin-top:6px;justify-content:flex-end;">
@@ -184,7 +202,7 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
             </div>
           </div>
         `;
-      }).join('') || '<div class="empty-state">正在加载全球行情...</div>';
+      }).join('') || '<div class="empty-state">暂无全球行情数据</div>';
     }
 
     if (els.incidentsList) {
@@ -198,13 +216,13 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
                 <span class="badge ${inc.direction === 'up' ? 'badge-up' : 'badge-down'}">
                   ${inc.direction === 'up' ? '📈 急涨' : '📉 急跌'}
                 </span>
-                <strong style="margin-left:6px;">${esc(inc.name)}</strong>
-                <span class="muted mono" style="margin-left:6px;">${esc(inc.price)} (${fmtPct(inc.changePct)})</span>
+                <strong style="margin-left:6px;">${esc(inc.name || '—')}</strong>
+                <span class="muted mono" style="margin-left:6px;">${esc(inc.price ?? '—')} (${fmtPct(inc.changePct)})</span>
               </div>
-              <span class="muted mono" style="font-size:11px;">${esc(inc.triggeredAtLocal)}</span>
+              <span class="muted mono" style="font-size:11px;">${esc(inc.triggeredAtLocal || '—')}</span>
             </div>
-            <div style="font-size:12px;margin-top:4px;">${esc(inc.headline)}</div>
-            <div class="muted" style="font-size:11px;margin-top:2px;">A股映射：${esc(inc.impactHint)}</div>
+            <div style="font-size:12px;margin-top:4px;">${esc(inc.headline || '—')}</div>
+            <div class="muted" style="font-size:11px;margin-top:2px;">A股映射：${esc(inc.impactHint || '—')}</div>
           </div>
         `).join('');
       }
@@ -215,19 +233,21 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
       const pinned = quotes.filter(q => q.pinned !== false);
       const shown = pinned.length > 0 ? pinned : quotes.slice(0, 6);
       els.sideTickers.innerHTML = shown.map(q => {
-        if (q.source === 'no_data' || q.price === null) {
+        if (q.source === 'no_data' || !isFiniteNum(q.price)) {
           return `
-            <div class="side-macro-pill" title="${esc(q.name)} · 数据源不可用">
-              <span>${esc(q.name)}</span>
+            <div class="side-macro-pill" title="${esc(q.name || '—')} · 数据源不可用">
+              <span>${esc(q.name || '—')}</span>
               <span class="mono muted">No Data</span>
             </div>
           `;
         }
-        const isHot = Math.abs(q.changePct) >= (cfg.dailyPctThreshold || 1.5)
-          || Math.abs(q.spike15mPct || 0) >= (cfg.spikePctThreshold || 0.8);
+        const chgVal = isFiniteNum(q.changePct) ? Number(q.changePct) : 0;
+        const spikeVal = isFiniteNum(q.spike15mPct) ? Number(q.spike15mPct) : 0;
+        const isHot = Math.abs(chgVal) >= (cfg.dailyPctThreshold || 1.5)
+          || Math.abs(spikeVal) >= (cfg.spikePctThreshold || 0.8);
         return `
-          <div class="side-macro-pill ${isHot ? 'hot' : ''}" title="${esc(q.name)} · 15m: ${fmtPct(q.spike15mPct || 0)}">
-            <span>${esc(q.name)}</span>
+          <div class="side-macro-pill ${isHot ? 'hot' : ''}" title="${esc(q.name || '—')} · 15m: ${fmtPct(q.spike15mPct)}">
+            <span>${esc(q.name || '—')}</span>
             <span class="mono ${pctClass(q.changePct)}" style="font-weight:700;">${fmtPct(q.changePct)}</span>
           </div>
         `;
@@ -242,14 +262,14 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
         els.sideIncidents.innerHTML = recent.map(inc => {
           const isNews = inc.ruleType === 'breaking_news';
           const titleLine = isNews
-            ? `📰 ${esc(inc.name)}`
-            : `${inc.direction === 'up' ? '📈' : '📉'} ${esc(inc.name)} ${fmtPct(inc.changePct)}`;
-          const subLine = isNews ? inc.headline : inc.impactHint;
+            ? `📰 ${esc(inc.name || '—')}`
+            : `${inc.direction === 'up' ? '📈' : '📉'} ${esc(inc.name || '—')} ${fmtPct(inc.changePct)}`;
+          const subLine = (isNews ? inc.headline : inc.impactHint) || '—';
           return `
             <div class="side-macro-inc ${inc.direction === 'up' ? 'up' : 'down'}">
               <div style="display:flex;justify-content:space-between;gap:6px;">
                 <strong>${titleLine}</strong>
-                <span class="muted mono">${esc(String(inc.triggeredAtLocal || '').slice(11, 16))}</span>
+                <span class="muted mono">${esc(String(inc.triggeredAtLocal || '').slice(11, 16) || '—')}</span>
               </div>
               <div class="muted" style="margin-top:2px;">${esc(subLine)}</div>
             </div>
@@ -269,9 +289,9 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
                 <span class="scr-tag accent">${esc(n.sourceLabel || '快讯')}</span>
                 ${n.urgent ? `<span class="badge badge-warn" style="margin-left:4px;">⚡ ${esc((n.keywords || []).join('/'))}</span>` : ''}
               </div>
-              <span class="muted mono" style="font-size:11px;">${esc(n.time)}</span>
+              <span class="muted mono" style="font-size:11px;">${esc(n.time || '—')}</span>
             </div>
-            <div style="font-size:12px;margin-top:4px;line-height:1.45;">${esc(n.text)}</div>
+            <div style="font-size:12px;margin-top:4px;line-height:1.45;">${esc(n.text ?? '—')}</div>
           </div>
         `).join('');
       }
@@ -280,14 +300,17 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
     if (els.sideNews) {
       const topNews = news.slice(0, 2);
       els.sideNews.innerHTML = topNews.length
-        ? `<div class="muted" style="font-size:11px;font-weight:600;">📰 7×24 突发快讯</div>` + topNews.map(n => `
+        ? `<div class="muted" style="font-size:11px;font-weight:600;">📰 7×24 突发快讯</div>` + topNews.map(n => {
+            const textStr = String(n.text ?? '');
+            return `
             <div class="side-macro-news-item ${n.urgent ? 'urgent' : ''}">
-              <span class="muted mono">${esc(String(n.time || '').slice(11, 16))}</span>
+              <span class="muted mono">${esc(String(n.time || '').slice(11, 16) || '—')}</span>
               <span class="scr-tag" style="padding:0 4px;font-size:10px;">${esc(n.sourceLabel || '快讯')}</span>
               ${n.urgent ? `<span style="color:#f59e0b;font-weight:700;">[${esc((n.keywords || [])[0] || '重要')}]</span>` : ''}
-              <span>${esc(n.text.slice(0, 62))}${n.text.length > 62 ? '…' : ''}</span>
+              <span>${esc(textStr ? `${textStr.slice(0, 62)}${textStr.length > 62 ? '…' : ''}` : '—')}</span>
             </div>
-          `).join('')
+          `;
+          }).join('')
         : '';
     }
 
@@ -346,8 +369,26 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
     try {
       const data = await api('/api/macro/state');
       renderState(data);
-    } catch {
-      // silent background retry
+    } catch (err) {
+      const errMsg = err?.message || '请求失败';
+      const lastOkNote = lastSuccessTimeStr ? `（上次成功 ${lastSuccessTimeStr}）` : '';
+      if (els.meta) {
+        els.meta.textContent = `加载失败：${errMsg}${lastOkNote}`;
+      }
+      if (!hasLoadedOnce) {
+        if (els.quotesGrid) {
+          els.quotesGrid.innerHTML = `<div class="empty-state">全球行情加载失败：${esc(errMsg)}${esc(lastOkNote)}</div>`;
+        }
+        if (els.sideIncidents) {
+          els.sideIncidents.innerHTML = `<div class="muted" style="font-size:11px;padding:4px 0;">加载失败：${esc(errMsg)}</div>`;
+        }
+      }
+      window.__updateFeedHealth?.('macro', {
+        label: '全球宏观/亚太',
+        source: 'error',
+        level: 'error',
+        detail: `${errMsg}${lastOkNote}`
+      });
     }
   }
 

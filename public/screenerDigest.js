@@ -10,20 +10,31 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function isFiniteNum(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
+function fmtNum(v, digits = 2, fallback = '—') {
+  return isFiniteNum(v) ? Number(v).toFixed(digits) : fallback;
+}
+
 function fmtPct(v) {
-  const n = Number(v) || 0;
+  if (!isFiniteNum(v)) return '—';
+  const n = Number(v);
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
 function pctClass(v) {
-  const n = Number(v) || 0;
+  if (!isFiniteNum(v)) return 'flat-text';
+  const n = Number(v);
   if (n > 0) return 'up-text';
   if (n < 0) return 'down-text';
   return 'flat-text';
 }
 
 function fmtMoney(v) {
-  const n = Number(v) || 0;
+  if (!isFiniteNum(v)) return '—';
+  const n = Number(v);
   return `¥${n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -43,18 +54,18 @@ function buildCriteriaTags(scr) {
     market_top: '全市场前80活跃股',
     watchlist_holdings: '仅自选与持仓'
   };
-  tags.push({ text: uniMap[scr.universe] || scr.universe, accent: true });
-  tags.push({ text: scr.period === '101' ? '日线' : scr.period === '120' ? '2小时' : `${scr.period}分`, accent: false });
+  tags.push({ text: uniMap[scr.universe] || scr.universe || '—', accent: true });
+  tags.push({ text: scr.period === '101' ? '日线' : scr.period === '120' ? '2小时' : `${scr.period || '—'}分`, accent: false });
   if (c.boards?.length) tags.push({ text: c.boards.join('/'), accent: false });
-  if (c.minPrice !== null || c.maxPrice !== null) {
+  if (c.minPrice != null || c.maxPrice != null) {
     tags.push({ text: `价 ${c.minPrice ?? '0'}~${c.maxPrice ?? '∞'}`, accent: false });
   }
-  if (c.minChangePct !== null || c.maxChangePct !== null) {
+  if (c.minChangePct != null || c.maxChangePct != null) {
     tags.push({ text: `涨幅 ${c.minChangePct ?? '-∞'}%~${c.maxChangePct ?? '+∞'}%`, accent: false });
   }
-  if (c.minAmountYi !== null) tags.push({ text: `成交≥${c.minAmountYi}亿`, accent: false });
-  if (c.minVolumeRatio !== null) tags.push({ text: `量比≥${c.minVolumeRatio}`, accent: false });
-  if (c.minRsi6 !== null || c.maxRsi6 !== null) {
+  if (c.minAmountYi != null) tags.push({ text: `成交≥${c.minAmountYi}亿`, accent: false });
+  if (c.minVolumeRatio != null) tags.push({ text: `量比≥${c.minVolumeRatio}`, accent: false });
+  if (c.minRsi6 != null || c.maxRsi6 != null) {
     tags.push({ text: `RSI6 ${c.minRsi6 ?? 0}~${c.maxRsi6 ?? 100}`, accent: false });
   }
   if (c.maTrend && c.maTrend !== 'any') {
@@ -73,13 +84,13 @@ function buildCriteriaTags(scr) {
   if (c.pattern && patternLabels[c.pattern]) {
     tags.push({ text: patternLabels[c.pattern], accent: true });
   }
-  if (c.limitUpLookbackDays !== null && c.limitUpLookbackDays > 0) {
+  if (c.limitUpLookbackDays != null && c.limitUpLookbackDays > 0) {
     tags.push({ text: `近${c.limitUpLookbackDays}日有涨停`, accent: true });
   }
-  if (c.maxPricePosPct !== null && c.maxPricePosPct > 0) {
+  if (c.maxPricePosPct != null && c.maxPricePosPct > 0) {
     tags.push({ text: `60日位置≤${c.maxPricePosPct}%`, accent: true });
   }
-  if (c.minScore !== null) tags.push({ text: `评分≥${c.minScore}`, accent: false });
+  if (c.minScore != null) tags.push({ text: `评分≥${c.minScore}`, accent: false });
   return tags;
 }
 
@@ -87,6 +98,8 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   let screeners = [];
   let reports = [];
   let currentReport = null;
+  let lastScreenersOkStr = '';
+  let lastReportsOkStr = '';
 
   function buildResonanceMap(screenerResults) {
     const map = new Map();
@@ -159,8 +172,9 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       headers: { 'Content-Type': 'application/json' },
       ...opts
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (!data || typeof data !== 'object') throw new Error('响应格式异常');
     return data;
   }
 
@@ -176,12 +190,14 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         .map(t => `<span class="scr-tag ${t.accent ? 'accent' : ''}">${esc(t.text)}</span>`)
         .join('');
       const bs = scr.backtestStats;
+      const winRateOk = isFiniteNum(bs?.winRate);
+      const expOk = isFiniteNum(bs?.expectancy);
       const btHtml = bs ? `
         <div class="backtest-stat-strip mono">
-          📊 ${esc(bs.label || 'T+5')} 胜率 <strong class="${bs.winRate >= 50 ? 'up-text' : ''}">${bs.winRate}%</strong>
-          · 盈亏比 <strong>${bs.rewardRiskRatio ?? '--'}</strong>
-          · 期望 <strong class="${pctClass(bs.expectancy)}">${bs.expectancy >= 0 ? '+' : ''}${bs.expectancy}%</strong>
-          <span class="muted">(${bs.totalSignals}次)</span>
+          📊 ${esc(bs.label || 'T+5')} 胜率 <strong class="${winRateOk && Number(bs.winRate) >= 50 ? 'up-text' : ''}">${winRateOk ? `${bs.winRate}%` : '—'}</strong>
+          · 盈亏比 <strong>${bs.rewardRiskRatio ?? '—'}</strong>
+          · 期望 <strong class="${pctClass(bs.expectancy)}">${expOk ? `${Number(bs.expectancy) >= 0 ? '+' : ''}${bs.expectancy}%` : '—'}</strong>
+          <span class="muted">(${bs.totalSignals ?? '—'}次)</span>
         </div>
       ` : '';
       return `
@@ -246,23 +262,23 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         <td>
           <div class="stock-cell">
             <div class="stock-name-row">
-              <span class="stock-name">${esc(r.name)}</span>
+              <span class="stock-name">${esc(r.name || '—')}</span>
               ${resBadge}
             </div>
-            <span class="stock-code mono">${esc(r.code)}</span>
+            <span class="stock-code mono">${esc(r.code || '—')}</span>
           </div>
         </td>
-        <td><span class="badge badge-neutral">${esc(r.board)}</span></td>
-        <td class="num mono ${pctClass(r.changePct)}">¥${Number(r.price).toFixed(2)}</td>
+        <td><span class="badge badge-neutral">${esc(r.board || '—')}</span></td>
+        <td class="num mono ${pctClass(r.changePct)}">${isFiniteNum(r.price) ? `¥${fmtNum(r.price)}` : '—'}</td>
         <td class="num mono ${pctClass(r.changePct)}">${fmtPct(r.changePct)}</td>
-        <td class="num mono">${Number(r.amountYi || 0).toFixed(2)}</td>
+        <td class="num mono">${fmtNum(r.amountYi)}</td>
         <td>
           <span class="badge ${signalBadgeClass(r.actionLevel)}" title="${esc((r.reasons || []).join('；'))}">
-            ${esc(r.action)} (${r.score >= 0 ? '+' : ''}${r.score})
+            ${esc(r.action || '—')} (${isFiniteNum(r.score) ? `${Number(r.score) >= 0 ? '+' : ''}${r.score}` : '—'})
           </span>
           ${r.reasons?.length ? `<div class="muted" style="font-size:11px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(r.reasons.join('；'))}">${esc(r.reasons.slice(0, 2).join(' · '))}</div>` : ''}
         </td>
-        <td class="num mono">${r.rsi6 ?? '--'} / ${r.volumeRatio ?? '--'}</td>
+        <td class="num mono">${r.rsi6 ?? '—'} / ${r.volumeRatio ?? '—'}</td>
         <td class="actions-col">
           <div class="btn-row">
             <button class="btn btn-ghost btn-xs scr-add-watch" data-symbol="${esc(r.symbol)}" data-name="${esc(r.name)}">+自选</button>
@@ -347,56 +363,63 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   async function loadScreeners() {
     try {
       const data = await api('/api/screeners');
-      screeners = data.screeners || [];
+      screeners = Array.isArray(data.screeners) ? data.screeners : [];
+      lastScreenersOkStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       renderScreeners();
     } catch (err) {
-      showToast('加载选股器失败', err.message, 'warn');
+      const msg = err?.message || '请求失败';
+      const lastOkNote = lastScreenersOkStr ? `（上次成功 ${lastScreenersOkStr}）` : '';
+      if (els.screenerCards && screeners.length === 0) {
+        els.screenerCards.innerHTML = `<div class="empty-state">加载选股器失败：${esc(msg)}${esc(lastOkNote)}</div>`;
+      }
+      showToast('加载选股器失败', `${msg}${lastOkNote}`, 'warn');
     }
   }
 
   function renderBacktestPanel(bt) {
     if (!els.backtestPanel) return;
     els.backtestPanel.classList.remove('hidden');
-    els.backtestTitle.textContent = `历史回测：${bt.screenerName}`;
-    els.backtestMeta.textContent = `样本 ${bt.stocksTested} 只 × ${bt.barsPerStock} 根K线 · 扣双边费用 ${bt.roundTripCostPct}% · 数据源 ${bt.universeSource}`;
+    els.backtestTitle.textContent = `历史回测：${bt.screenerName || '—'}`;
+    els.backtestMeta.textContent = `样本 ${bt.stocksTested ?? '—'} 只 × ${bt.barsPerStock ?? '—'} 根K线 · 扣双边费用 ${bt.roundTripCostPct ?? '—'}% · 数据源 ${bt.universeSource || '—'}`;
 
     const cards = [3, 5, 10].map(h => {
       const s = bt.horizons?.[h];
       if (!s) return '';
+      const wrOk = isFiniteNum(s.winRate);
       return `
         <div class="backtest-card ${h === 5 ? 'primary' : ''}">
           <div class="backtest-card-head">
-            <span>${esc(s.label)} 持有评估</span>
-            <span class="muted mono" style="font-size:11px;">触发 ${s.totalSignals} 次</span>
+            <span>${esc(s.label || `T+${h}`)} 持有评估</span>
+            <span class="muted mono" style="font-size:11px;">触发 ${s.totalSignals ?? '—'} 次</span>
           </div>
           <div class="backtest-kv mono">
-            <div>胜率: <strong class="${s.winRate >= 50 ? 'up-text' : 'down-text'}">${s.winRate}%</strong></div>
+            <div>胜率: <strong class="${wrOk && Number(s.winRate) >= 50 ? 'up-text' : 'down-text'}">${wrOk ? `${s.winRate}%` : '—'}</strong></div>
             <div>期望值: <strong class="${pctClass(s.expectancy)}">${fmtPct(s.expectancy)}</strong></div>
-            <div>盈亏比: <strong>${s.rewardRiskRatio ?? '--'} : 1</strong></div>
+            <div>盈亏比: <strong>${s.rewardRiskRatio ?? '—'} : 1</strong></div>
             <div>均收益: <strong class="${pctClass(s.avgReturn)}">${fmtPct(s.avgReturn)}</strong></div>
-            <div>均盈利: <span class="up-text">+${s.avgWin}%</span></div>
-            <div>均亏损: <span class="down-text">-${s.avgLoss}%</span></div>
+            <div>均盈利: <span class="up-text">${isFiniteNum(s.avgWin) ? `+${s.avgWin}%` : '—'}</span></div>
+            <div>均亏损: <span class="down-text">${isFiniteNum(s.avgLoss) ? `-${s.avgLoss}%` : '—'}</span></div>
             <div>中位数: <span class="${pctClass(s.medianReturn)}">${fmtPct(s.medianReturn)}</span></div>
-            <div>均回撤: <span class="down-text">${s.avgMaxDrawdown}%</span></div>
+            <div>均回撤: <span class="down-text">${isFiniteNum(s.avgMaxDrawdown) ? `${s.avgMaxDrawdown}%` : '—'}</span></div>
           </div>
         </div>
       `;
     }).join('');
     els.backtestCards.innerHTML = cards;
 
-    const trades = bt.recentTrades || [];
+    const trades = Array.isArray(bt.recentTrades) ? bt.recentTrades : [];
     if (trades.length === 0) {
       els.backtestTbody.innerHTML = '<tr><td colspan="7" class="muted" style="text-align:center;padding:14px;">历史区间内未触发符合条件的信号，可尝试放宽筛选阈值</td></tr>';
     } else {
       els.backtestTbody.innerHTML = trades.map(t => `
-        <tr class="clickable-row bt-trade-row" data-symbol="${esc(t.symbol)}" data-name="${esc(t.name)}" data-period="${esc(bt.period || '101')}">
-          <td class="mono muted">${esc(t.entryTime)}</td>
-          <td><strong>${esc(t.name)}</strong> <span class="muted mono">${esc(t.code)}</span></td>
-          <td class="num mono">¥${Number(t.entryPrice).toFixed(2)}</td>
+        <tr class="clickable-row bt-trade-row" data-symbol="${esc(t.symbol)}" data-name="${esc(t.name || '—')}" data-period="${esc(bt.period || '101')}">
+          <td class="mono muted">${esc(t.entryTime || '—')}</td>
+          <td><strong>${esc(t.name || '—')}</strong> <span class="muted mono">${esc(t.code || '—')}</span></td>
+          <td class="num mono">${isFiniteNum(t.entryPrice) ? `¥${fmtNum(t.entryPrice)}` : '—'}</td>
           <td class="num mono ${pctClass(t.ret3Pct)}">${fmtPct(t.ret3Pct)}</td>
           <td class="num mono ${pctClass(t.ret5Pct)}">${fmtPct(t.ret5Pct)}</td>
           <td class="num mono ${pctClass(t.ret10Pct)}">${fmtPct(t.ret10Pct)}</td>
-          <td class="num mono down-text">${Number(t.mdd5Pct ?? 0).toFixed(2)}%</td>
+          <td class="num mono down-text">${isFiniteNum(t.mdd5Pct) ? `${fmtNum(t.mdd5Pct)}%` : '—'}</td>
         </tr>
       `).join('');
     }
@@ -447,11 +470,12 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     const mergedMap = new Map();
     const resMap = new Map();
     let scannedTotal = 0;
+    const failedNames = [];
     for (const scr of enabled) {
       try {
         const res = await api(`/api/screeners/${encodeURIComponent(scr.id)}/run`, { method: 'POST', body: '{}' });
-        scannedTotal += res.scannedCount;
-        for (const r of res.results) {
+        scannedTotal += res.scannedCount || 0;
+        for (const r of (Array.isArray(res.results) ? res.results : [])) {
           if (!mergedMap.has(r.symbol)) {
             mergedMap.set(r.symbol, {
               ...r,
@@ -466,23 +490,27 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
               existing.matchedScreeners.push(scr.name);
               existing.hitCount = existing.matchedScreeners.length;
               existing.reasons.unshift(`[${scr.name}]`);
-              if (r.score > existing.score) existing.score = r.score;
+              if ((Number(r.score) || -Infinity) > (Number(existing.score) || -Infinity)) existing.score = r.score;
             }
           }
           resMap.set(r.symbol, mergedMap.get(r.symbol).matchedScreeners);
         }
       } catch {
-        // continue
+        failedNames.push(scr.name || scr.id);
       }
     }
     const merged = [...mergedMap.values()].sort(
-      (a, b) => (b.hitCount - a.hitCount) || (b.score - a.score) || (b.changePct - a.changePct)
+      (a, b) => (b.hitCount - a.hitCount) || ((Number(b.score) || -Infinity) - (Number(a.score) || -Infinity)) || ((Number(b.changePct) || -Infinity) - (Number(a.changePct) || -Infinity))
     );
     const resonanceCount = merged.filter(x => x.hitCount >= 2).length;
     if (onResonanceChange) onResonanceChange(resMap);
     const title = `全部已启用选股器汇总 (${enabled.length} 个策略)`;
-    const metaText = `累计扫描 ${scannedTotal} 次 · 去重命中 ${merged.length} 只 · 多策略共振 ${resonanceCount} 只`;
+    const failNote = failedNames.length ? ` · 失败 ${failedNames.length} 个 (${failedNames.join('、')})` : '';
+    const metaText = `累计扫描 ${scannedTotal} 次 · 去重命中 ${merged.length} 只 · 多策略共振 ${resonanceCount} 只${failNote}`;
     renderScreenerResults(title, metaText, merged);
+    if (failedNames.length) {
+      showToast('部分选股器运行失败', `失败策略：${failedNames.join('、')}`, 'warn');
+    }
     try {
       await api('/api/screeners/last-result', {
         method: 'PUT',
@@ -567,12 +595,12 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
 
     const idxHtml = (report.indices || []).map(idx => `
       <div class="digest-mini-card">
-        <div class="muted" style="font-size:11px;">${esc(idx.name)} (${esc(idx.code)})</div>
+        <div class="muted" style="font-size:11px;">${esc(idx.name || '—')} (${esc(idx.code || '—')})</div>
         <div class="mono ${pctClass(idx.changePct)}" style="font-size:16px;font-weight:700;margin:2px 0;">
-          ${Number(idx.price).toFixed(2)}
+          ${fmtNum(idx.price)}
         </div>
         <div class="mono ${pctClass(idx.changePct)}" style="font-size:12px;">
-          ${fmtPct(idx.changePct)} · ${idx.amountYi}亿
+          ${fmtPct(idx.changePct)} · ${idx.amountYi ?? '—'}亿
         </div>
       </div>
     `).join('');
@@ -628,12 +656,12 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
           ? `<span class="resonance-badge ${cnt >= 3 ? 'high' : ''}" title="同时命中：${esc(hitInfo.screeners.join(' + '))}">🔥 ${cnt}共振</span>`
           : '';
         return `
-        <tr class="${rowCls}" data-symbol="${esc(r.symbol)}" data-name="${esc(r.name)}" data-period="${esc(sr.period || '101')}" title="点击查看 ${esc(r.name)} 个股详情与K线">
-          <td><strong>${esc(r.name)}</strong> <span class="muted mono">${esc(r.code)}</span> ${resTag}</td>
-          <td class="num mono ${pctClass(r.changePct)}">¥${Number(r.price).toFixed(2)}</td>
+        <tr class="${rowCls}" data-symbol="${esc(r.symbol)}" data-name="${esc(r.name || '—')}" data-period="${esc(sr.period || '101')}" title="点击查看 ${esc(r.name || '—')} 个股详情与K线">
+          <td><strong>${esc(r.name || '—')}</strong> <span class="muted mono">${esc(r.code || '—')}</span> ${resTag}</td>
+          <td class="num mono ${pctClass(r.changePct)}">${isFiniteNum(r.price) ? `¥${fmtNum(r.price)}` : '—'}</td>
           <td class="num mono ${pctClass(r.changePct)}">${fmtPct(r.changePct)}</td>
-          <td><span class="badge ${signalBadgeClass(r.actionLevel)}" title="${esc((r.reasons || []).join('；'))}">${esc(r.action)} (${r.score})</span></td>
-          <td class="num mono">${r.rsi6 ?? '--'}</td>
+          <td><span class="badge ${signalBadgeClass(r.actionLevel)}" title="${esc((r.reasons || []).join('；'))}">${esc(r.action || '—')} (${r.score ?? '—'})</span></td>
+          <td class="num mono">${r.rsi6 ?? '—'}</td>
         </tr>
       `;
       }).join('');
@@ -692,10 +720,10 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         <div class="digest-mini-grid">
           ${(getShowMarketValue ? getShowMarketValue() : true) && report.showTotalMarketValue !== false ? `
             <div class="digest-mini-card"><div class="muted" style="font-size:11px;">总资产</div><div class="mono" style="font-weight:700;">${fmtMoney(p.totalAssets)}</div></div>
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考盈亏</div><div class="mono ${pctClass(p.dayPnl)}" style="font-weight:700;">${p.dayPnl >= 0 ? '+' : ''}${fmtMoney(p.dayPnl)} (${fmtPct(p.dayPnlPct)})</div></div>
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动盈亏</div><div class="mono ${pctClass(p.totalPnl)}" style="font-weight:700;">${p.totalPnl >= 0 ? '+' : ''}${fmtMoney(p.totalPnl)} (${fmtPct(p.totalPnlPct)})</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考盈亏</div><div class="mono ${pctClass(p.dayPnl)}" style="font-weight:700;">${isFiniteNum(p.dayPnl) && Number(p.dayPnl) >= 0 ? '+' : ''}${fmtMoney(p.dayPnl)} (${fmtPct(p.dayPnlPct)})</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动盈亏</div><div class="mono ${pctClass(p.totalPnl)}" style="font-weight:700;">${isFiniteNum(p.totalPnl) && Number(p.totalPnl) >= 0 ? '+' : ''}${fmtMoney(p.totalPnl)} (${fmtPct(p.totalPnlPct)})</div></div>
           ` : `
-            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">仓位占比</div><div class="mono" style="font-weight:700;">${p.totalAssets > 0 ? ((p.marketValue / p.totalAssets) * 100).toFixed(1) : '0.0'}%</div></div>
+            <div class="digest-mini-card"><div class="muted" style="font-size:11px;">仓位占比</div><div class="mono" style="font-weight:700;">${isFiniteNum(p.totalAssets) && Number(p.totalAssets) > 0 && isFiniteNum(p.marketValue) ? `${((Number(p.marketValue) / Number(p.totalAssets)) * 100).toFixed(1)}%` : '—'}</div></div>
             <div class="digest-mini-card"><div class="muted" style="font-size:11px;">当日参考收益率</div><div class="mono ${pctClass(p.dayPnlPct)}" style="font-weight:700;">${fmtPct(p.dayPnlPct)}</div></div>
             <div class="digest-mini-card"><div class="muted" style="font-size:11px;">累计浮动收益率</div><div class="mono ${pctClass(p.totalPnlPct)}" style="font-weight:700;">${fmtPct(p.totalPnlPct)}</div></div>
           `}
@@ -715,13 +743,19 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   async function loadReportList(autoOpenLatest = false) {
     try {
       const data = await api('/api/digest/reports');
-      reports = data.reports || [];
+      reports = Array.isArray(data.reports) ? data.reports : [];
+      lastReportsOkStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       renderReportHistory();
       if (autoOpenLatest && reports.length > 0 && !currentReport) {
         await openReport(reports[0].date);
       }
     } catch (err) {
-      showToast('加载简报列表失败', err.message, 'warn');
+      const msg = err?.message || '请求失败';
+      const lastOkNote = lastReportsOkStr ? `（上次成功 ${lastReportsOkStr}）` : '';
+      if (els.viewer && !currentReport) {
+        els.viewer.innerHTML = `<div class="empty-state">加载简报列表失败：${esc(msg)}${esc(lastOkNote)}</div>`;
+      }
+      showToast('加载简报列表失败', `${msg}${lastOkNote}`, 'warn');
     }
   }
 
@@ -730,7 +764,11 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       const data = await api(`/api/digest/reports/${encodeURIComponent(dateStr)}`);
       renderReportViewer(data.report);
     } catch (err) {
-      showToast('读取简报失败', err.message, 'warn');
+      const msg = err?.message || '请求失败';
+      if (els.viewer && !currentReport) {
+        els.viewer.innerHTML = `<div class="empty-state">读取简报失败：${esc(msg)}</div>`;
+      }
+      showToast('读取简报失败', msg, 'warn');
     }
   }
 
@@ -950,8 +988,12 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
 
   els.btnCopyMd?.addEventListener('click', async () => {
     if (!currentReport?.markdown) return;
-    await navigator.clipboard.writeText(currentReport.markdown);
-    showToast('已复制', 'Markdown 简报内容已复制到剪贴板', 'info');
+    try {
+      await navigator.clipboard.writeText(currentReport.markdown);
+      showToast('已复制', 'Markdown 简报内容已复制到剪贴板', 'info');
+    } catch (err) {
+      showToast('复制失败', err?.message || '无法访问剪贴板', 'warn');
+    }
   });
 
   els.btnDownloadMd?.addEventListener('click', () => {

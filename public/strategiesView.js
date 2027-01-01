@@ -10,8 +10,16 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function isFiniteNum(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
+function fmtNum(v, digits = 2, fallback = '—') {
+  return isFiniteNum(v) ? Number(v).toFixed(digits) : fallback;
+}
+
 function renderStrategyChartSvg(container, data) {
-  const items = data?.items || [];
+  const items = Array.isArray(data?.items) ? data.items.filter(it => isFiniteNum(it?.close)) : [];
   if (items.length < 2) {
     container.innerHTML = '<div class="empty-state">暂无分时指标数据</div>';
     return;
@@ -25,8 +33,8 @@ function renderStrategyChartSvg(container, data) {
   const padR = 54;
   const padT = 16;
 
-  const prices = items.flatMap(it => [it.close, it.avgPrice || it.close]);
-  if (data.prevClose) prices.push(data.prevClose);
+  const prices = items.flatMap(it => [Number(it.close), isFiniteNum(it.avgPrice) ? Number(it.avgPrice) : Number(it.close)]);
+  if (isFiniteNum(data.prevClose)) prices.push(Number(data.prevClose));
   const maxP = Math.max(...prices);
   const minP = Math.min(...prices);
   const span = maxP - minP || 1;
@@ -43,28 +51,29 @@ function renderStrategyChartSvg(container, data) {
     const p = minP + (span * g) / 3;
     const y = toYTop(p);
     svg += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(148,163,184,0.12)" stroke-dasharray="3,3"/>`;
-    svg += `<text x="${w - padR + 5}" y="${y + 4}" fill="#94a3b8" font-size="10" class="mono">${p.toFixed(2)}</text>`;
+    svg += `<text x="${w - padR + 5}" y="${y + 4}" fill="#94a3b8" font-size="10" class="mono">${fmtNum(p)}</text>`;
   }
 
-  if (data.prevClose) {
-    const yRef = toYTop(data.prevClose);
+  if (isFiniteNum(data.prevClose)) {
+    const yRef = toYTop(Number(data.prevClose));
     svg += `<line x1="${padL}" y1="${yRef}" x2="${w - padR}" y2="${yRef}" stroke="rgba(148,163,184,0.4)" stroke-dasharray="4,4"/>`;
   }
 
-  const pricePts = items.map((it, i) => `${toX(i).toFixed(1)},${toYTop(it.close).toFixed(1)}`).join(' ');
-  const vwapPts = items.map((it, i) => `${toX(i).toFixed(1)},${toYTop(it.avgPrice || it.close).toFixed(1)}`).join(' ');
+  const pricePts = items.map((it, i) => `${toX(i).toFixed(1)},${toYTop(Number(it.close)).toFixed(1)}`).join(' ');
+  const vwapPts = items.map((it, i) => `${toX(i).toFixed(1)},${toYTop(isFiniteNum(it.avgPrice) ? Number(it.avgPrice) : Number(it.close)).toFixed(1)}`).join(' ');
   svg += `<polyline fill="none" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="4,3" points="${vwapPts}"/>`;
   svg += `<polyline fill="none" stroke="#3b82f6" stroke-width="1.9" points="${pricePts}"/>`;
 
   // B / S signal markers
-  for (const sig of (data.signals || [])) {
-    const x = toX(sig.index);
-    const y = toYTop(sig.price);
+  for (const sig of (Array.isArray(data.signals) ? data.signals : [])) {
+    if (!isFiniteNum(sig?.index) || !isFiniteNum(sig?.price)) continue;
+    const x = toX(Number(sig.index));
+    const y = toYTop(Number(sig.price));
     const isBuy = sig.type === 'BUY';
     const cy = isBuy ? y + 12 : y - 12;
     const bg = isBuy ? '#ef4444' : '#10b981';
-    svg += `<circle cx="${x}" cy="${cy}" r="7.5" fill="${bg}"><title>${esc(sig.reason)}</title></circle>`;
-    svg += `<text x="${x}" y="${cy + 3.5}" text-anchor="middle" fill="#fff" font-size="9" font-weight="700">${sig.text}</text>`;
+    svg += `<circle cx="${x}" cy="${cy}" r="7.5" fill="${bg}"><title>${esc(sig.reason || '')}</title></circle>`;
+    svg += `<text x="${x}" y="${cy + 3.5}" text-anchor="middle" fill="#fff" font-size="9" font-weight="700">${esc(sig.text || (isBuy ? 'B' : 'S'))}</text>`;
   }
 
   // RSI sub-panel
@@ -101,6 +110,7 @@ function renderStrategyChartSvg(container, data) {
 export function initStrategiesView({ showToast, getAvailableSymbols, normalizeCode }) {
   let config = null;
   let currentSymbol = 'sh600519';
+  let lastSuccessTimeStr = '';
 
   const els = {
     symSelect: document.getElementById('str-symbol-select'),
@@ -187,10 +197,16 @@ export function initStrategiesView({ showToast, getAvailableSymbols, normalizeCo
   }
 
   async function loadConfig() {
-    const res = await fetch('/api/strategies/config');
-    const data = await res.json();
-    config = data.config;
-    renderConfigForms();
+    try {
+      const res = await fetch('/api/strategies/config');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data?.config) throw new Error('策略配置格式异常');
+      config = data.config;
+      renderConfigForms();
+    } catch (err) {
+      showToast('加载策略配置失败', err?.message || '请求失败', true);
+    }
   }
 
   async function loadIntraday() {
@@ -229,27 +245,35 @@ export function initStrategiesView({ showToast, getAvailableSymbols, normalizeCo
       const source = data.source || '—';
       const rsi5Lower = p.rsi5Lower ?? '—';
       const rsi5Upper = p.rsi5Upper ?? '—';
+      lastSuccessTimeStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       els.chartMeta.textContent = `${name} (${code}) · ${source} · B买点 ${buyCnt} / S卖点 ${sellCnt} · 参数(${p.isCustom ? '单股覆盖' : '全局'}: RSI5 ${rsi5Lower}/${rsi5Upper})`;
       renderStrategyChartSvg(els.chartBox, data);
     } catch (err) {
       const msg = err?.message || '未知错误';
-      els.chartMeta.textContent = `加载分时策略失败：${msg}`;
-      els.chartBox.innerHTML = `<div class="empty-state">加载失败：${esc(msg)}</div>`;
-      showToast('加载分时失败', msg, true);
+      const lastOkNote = lastSuccessTimeStr ? `（上次成功 ${lastSuccessTimeStr}）` : '';
+      els.chartMeta.textContent = `加载分时策略失败：${msg}${lastOkNote}`;
+      els.chartBox.innerHTML = `<div class="empty-state">加载失败：${esc(msg)}${esc(lastOkNote)}</div>`;
+      showToast('加载分时失败', `${msg}${lastOkNote}`, true);
     }
   }
 
   async function saveConfigPayload(nextCfg, toastMsg) {
-    const res = await fetch('/api/strategies/config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(nextCfg)
-    });
-    const data = await res.json();
-    config = data.config;
-    renderConfigForms();
-    showToast('策略已更新', toastMsg);
-    await loadIntraday();
+    try {
+      const res = await fetch('/api/strategies/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextCfg)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data?.config) throw new Error('响应格式异常');
+      config = data.config;
+      renderConfigForms();
+      showToast('策略已更新', toastMsg);
+      await loadIntraday();
+    } catch (err) {
+      showToast('保存策略失败', err?.message || '请求失败', true);
+    }
   }
 
   els.btnLoad?.addEventListener('click', loadIntraday);
@@ -268,12 +292,18 @@ export function initStrategiesView({ showToast, getAvailableSymbols, normalizeCo
   });
 
   els.btnResetGlobal?.addEventListener('click', async () => {
-    const res = await fetch('/api/strategies/reset', { method: 'POST' });
-    const data = await res.json();
-    config = data.config;
-    renderConfigForms();
-    showToast('已恢复默认', '策略参数已重置为系统默认');
-    await loadIntraday();
+    try {
+      const res = await fetch('/api/strategies/reset', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data?.config) throw new Error('响应格式异常');
+      config = data.config;
+      renderConfigForms();
+      showToast('已恢复默认', '策略参数已重置为系统默认');
+      await loadIntraday();
+    } catch (err) {
+      showToast('重置策略失败', err?.message || '请求失败', true);
+    }
   });
 
   els.btnSaveStock?.addEventListener('click', async () => {
