@@ -206,15 +206,36 @@ export function initStrategiesView({ showToast, getAvailableSymbols, normalizeCo
     const period = els.periodSelect.value;
     els.chartMeta.textContent = '加载分时与指标中...';
     try {
-      const res = await fetch(`/api/intraday?symbol=${encodeURIComponent(currentSymbol)}&period=${period}`);
-      const data = await res.json();
-      const buyCnt = (data.signals || []).filter(s => s.type === 'BUY').length;
-      const sellCnt = (data.signals || []).filter(s => s.type === 'SELL').length;
-      const p = data.appliedParams || {};
-      els.chartMeta.textContent = `${data.name} (${data.code}) · ${data.source} · B买点 ${buyCnt} / S卖点 ${sellCnt} · 参数(${p.isCustom ? '单股覆盖' : '全局'}: RSI5 ${p.rsi5Lower}/${p.rsi5Upper})`;
+      const res = await fetch(`/api/strategies/intraday?symbol=${encodeURIComponent(currentSymbol)}&period=${encodeURIComponent(period)}`);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok) {
+        const errMsg = data?.error || `HTTP ${res.status}`;
+        throw new Error(errMsg);
+      }
+      if (!data || typeof data !== 'object') {
+        throw new Error('响应格式无效');
+      }
+      const signals = Array.isArray(data.signals) ? data.signals : [];
+      const buyCnt = signals.filter(s => s?.type === 'BUY').length;
+      const sellCnt = signals.filter(s => s?.type === 'SELL').length;
+      const p = data.appliedParams && typeof data.appliedParams === 'object' ? data.appliedParams : {};
+      const name = data.name || '—';
+      const code = data.code || '—';
+      const source = data.source || '—';
+      const rsi5Lower = p.rsi5Lower ?? '—';
+      const rsi5Upper = p.rsi5Upper ?? '—';
+      els.chartMeta.textContent = `${name} (${code}) · ${source} · B买点 ${buyCnt} / S卖点 ${sellCnt} · 参数(${p.isCustom ? '单股覆盖' : '全局'}: RSI5 ${rsi5Lower}/${rsi5Upper})`;
       renderStrategyChartSvg(els.chartBox, data);
     } catch (err) {
-      showToast('加载分时失败', err.message, true);
+      const msg = err?.message || '未知错误';
+      els.chartMeta.textContent = `加载分时策略失败：${msg}`;
+      els.chartBox.innerHTML = `<div class="empty-state">加载失败：${esc(msg)}</div>`;
+      showToast('加载分时失败', msg, true);
     }
   }
 

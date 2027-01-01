@@ -1,18 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2026-12-31T20:42:40+08:00",
+  "updated_at": "2027-01-01T12:04:41+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "待 Muse 复审：B01 全方法跨站校验与 B03 token 回退已修复",
-      "bubble": "已按 Muse review 修复 B01（含 GET 跨站/DNS rebinding 拦截）与 B03 兼容（getTdxAuthHeaders 回退 API_AUTH_TOKEN），未运行 shell 命令，待复测",
-      "progress_note": "本次按 Muse Request changes 修复两处：1）server.js enforceApiAuth：回环来源且无有效 API_AUTH_TOKEN 时，对所有 HTTP 方法（含 GET）执行 isCrossSiteLoopbackRequest 跨站校验（拒绝非回环 Host、非回环/null Origin、Sec-Fetch-Site: cross-site，返回 403），保留有效 token 请求、正常本机同源请求与无 Origin 且 Host 回环的本机 curl/脚本放行；2）dataSourceBridge.js getTdxAuthHeaders：优先取 SECTOR_API_TOKEN（trim），为空时回退 API_AUTH_TOKEN（trim），与 python/sector_tdx_service.py 对齐。未改动其他 B02/B03 逻辑，未运行 shell 命令，未 commit/push，待 Muse 复审与验证。",
+      "status": "待劳拉 review 本分支（gemini/interface-intraday-route）",
+      "bubble": "已完成 B04 分时策略路由分离（/api/strategies/intraday）与前端失败/缺失兜底，按规定未运行 shell 命令，待劳拉 review 与测试",
+      "progress_note": "在分支 gemini/interface-intraday-route（基于 master 2380fdd）完成任务 B04：1）server.js 将策略版分时路由从 GET /api/intraday 改为 GET /api/strategies/intraday，逻辑与响应形状保持不变（period 仅接受 1m/5m 其余按 1m，无效 symbol 返回 400），原 /api/intraday points 版（含 SW_ 板块分支）完全保留；2）public/strategiesView.js 的 loadIntraday 改调 /api/strategies/intraday，补充 res.ok 与 JSON 解析校验，失败时在 chartMeta/chartBox 显示明确错误文案并 toast，避免出现 undefined (undefined)，成功时对缺失的 name/code/source/RSI5 参数使用 — 兜底。未改动策略算法及其他文件。按铁律未运行任何 shell 命令、未 commit/push，待劳拉做语法检查、测试与 review。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-intraday-route",
+      "title": "修复 B04 分时策略路由遮蔽（/api/strategies/intraday 与前端兜底，未运行 shell，待劳拉 review）",
+      "status": "doing",
+      "assignee": "muse",
+      "workstream": "interface"
+    },
     {
       "id": "general-localhost-auth-guard",
       "title": "安全加固：B01 全方法跨站校验与 B03 TDX token 回退修复（待 Muse 复审）",
