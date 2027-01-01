@@ -1,18 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T12:04:41+08:00",
+  "updated_at": "2027-01-01T12:16:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "待劳拉 review 本分支（gemini/interface-intraday-route）",
-      "bubble": "已完成 B04 分时策略路由分离（/api/strategies/intraday）与前端失败/缺失兜底，按规定未运行 shell 命令，待劳拉 review 与测试",
-      "progress_note": "在分支 gemini/interface-intraday-route（基于 master 2380fdd）完成任务 B04：1）server.js 将策略版分时路由从 GET /api/intraday 改为 GET /api/strategies/intraday，逻辑与响应形状保持不变（period 仅接受 1m/5m 其余按 1m，无效 symbol 返回 400），原 /api/intraday points 版（含 SW_ 板块分支）完全保留；2）public/strategiesView.js 的 loadIntraday 改调 /api/strategies/intraday，补充 res.ok 与 JSON 解析校验，失败时在 chartMeta/chartBox 显示明确错误文案并 toast，避免出现 undefined (undefined)，成功时对缺失的 name/code/source/RSI5 参数使用 — 兜底。未改动策略算法及其他文件。按铁律未运行任何 shell 命令、未 commit/push，待劳拉做语法检查、测试与 review。",
+      "status": "待劳拉 review 本分支（gemini/interface-alert-persistence）",
+      "bubble": "已完成弹窗状态落盘修复（I09/I10/I20/G11），未运行 shell 命令，待劳拉 review 与实测",
+      "progress_note": "在分支 gemini/interface-alert-persistence 完成任务 #24（界面2）：1）I09 public/app.js evaluateAlerts 拆分 alertsChanged/dsChanged/histChanged，保存时带上 dynamicStops；2）I10 portfolioStore.js 增加向后兼容的 dynamicStopOptOut 持久化字段（默认 []，读/写/归一化均支持），public/app.js 删除动态止损写入 opt-out、自动校准跳过 opt-out、手动添加/重设清除 opt-out；3）I20 public/macroMonitor.js 用 localStorage（macro_seen_incident_ids_v1，上限 300 条）持久化已弹/已读宏观异动 ID，并增加 configDirty 防止未保存配置被轮询覆盖；4）G11 public/app.js 与 public/styles.css 实现 Toast 10秒内相同内容去重合并计数（×N）、最多保留 5 条（超限移除最旧）及视口 max-height 防溢出，并复用单个 AudioContext。未改动 server.js、策略算法及分时路由。按约束未运行任何 shell 命令，待劳拉语法检查、实测与 review。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-alert-persistence",
+      "title": "【界面2】弹窗状态落盘（I09/I10/I20/G11，未运行 shell，待劳拉 review 与实测）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "interface"
+    },
     {
       "id": "interface-intraday-route",
       "title": "修复 B04 分时策略路由遮蔽（/api/strategies/intraday 与前端兜底，未运行 shell，待劳拉 review）",

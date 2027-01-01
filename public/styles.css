@@ -1384,6 +1384,8 @@ body.quote-mode .side-column {
   gap: 8px;
   z-index: 60;
   max-width: 360px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
 }
 .toast-container.collapsed .toast {
   display: none;
@@ -1437,6 +1439,17 @@ body.quote-mode .side-column {
 }
 .toast-close:hover { color: #f8fafc; }
 .toast-title { font-weight: 700; font-size: 13px; margin-bottom: 3px; }
+.toast-repeat-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  vertical-align: middle;
+}
 .toast-msg { font-size: 12px; color: #cbd5e1; }
 
 @keyframes slideIn {

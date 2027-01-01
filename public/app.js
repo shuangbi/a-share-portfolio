@@ -84,6 +84,7 @@ const state = {
     watchlist: [],
     alerts: [],
     dynamicStops: [],
+    dynamicStopOptOut: [],
     alertHistory: [],
     trades: []
   },
@@ -241,12 +242,20 @@ function updateMarketClock() {
 }
 
 // --- Audio & Notifications ---
+let sharedAudioCtx = null;
+
 function playAlertChime() {
   if (!state.soundEnabled) return;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
     [880, 1174.66].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -267,11 +276,13 @@ function playAlertChime() {
 }
 
 let toastCollapsed = false;
+const TOAST_MAX_VISIBLE = 5;
+const TOAST_DEDUP_WINDOW_MS = 10000;
 
 function syncToastStackBar() {
   const container = document.getElementById('toast-container');
   if (!container) return;
-  const toasts = [...container.querySelectorAll('.toast')];
+  const toasts = [...container.querySelectorAll('.toast')].filter(t => t.dataset.dismissing !== '1');
   let bar = document.getElementById('toast-stack-bar');
 
   if (toasts.length < 2) {
@@ -297,7 +308,10 @@ function syncToastStackBar() {
       syncToastStackBar();
     });
     bar.querySelector('#btn-toast-clear-all').addEventListener('click', () => {
-      container.querySelectorAll('.toast').forEach(t => t.remove());
+      container.querySelectorAll('.toast').forEach(t => {
+        t._cancelAuto?.();
+        t.remove();
+      });
       toastCollapsed = false;
       syncToastStackBar();
     });
@@ -311,9 +325,45 @@ function syncToastStackBar() {
 
 function showToast(title, message, isAlert = false, onClick = null) {
   const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  const nowTs = Date.now();
+  const dedupKey = `${isAlert ? '1' : '0'}|${String(title ?? '')}|${String(message ?? '')}`;
+  const existing = [...container.querySelectorAll('.toast')].find(
+    t => t.dataset.dismissing !== '1'
+      && t.dataset.dedupKey === dedupKey
+      && (nowTs - Number(t.dataset.lastAt || 0)) <= TOAST_DEDUP_WINDOW_MS
+  );
+  if (existing) {
+    const nextCount = (Number(existing.dataset.count) || 1) + 1;
+    existing.dataset.count = String(nextCount);
+    existing.dataset.lastAt = String(nowTs);
+    if (typeof onClick === 'function') {
+      existing._onClick = onClick;
+      existing.style.cursor = 'pointer';
+    }
+    const titleEl = existing.querySelector('.toast-title');
+    if (titleEl) {
+      let badge = titleEl.querySelector('.toast-repeat-badge');
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'toast-repeat-badge';
+        titleEl.appendChild(badge);
+      }
+      badge.textContent = `×${nextCount}`;
+    }
+    existing._rescheduleAuto?.();
+    syncToastStackBar();
+    return;
+  }
+
   const el = document.createElement('div');
   el.className = `toast ${isAlert ? 'alert-toast' : ''}`;
-  if (typeof onClick === 'function') {
+  el.dataset.dedupKey = dedupKey;
+  el.dataset.count = '1';
+  el.dataset.lastAt = String(nowTs);
+  el._onClick = typeof onClick === 'function' ? onClick : null;
+  if (el._onClick) {
     el.style.cursor = 'pointer';
   }
   el.innerHTML = `
@@ -324,11 +374,16 @@ function showToast(title, message, isAlert = false, onClick = null) {
     <div class="toast-msg">${message}</div>
   `;
   let autoTimer = null;
-  const dismiss = () => {
+  const cancelAuto = () => {
     if (autoTimer) {
       clearTimeout(autoTimer);
       autoTimer = null;
     }
+  };
+  const dismiss = () => {
+    if (el.dataset.dismissing === '1') return;
+    el.dataset.dismissing = '1';
+    cancelAuto();
     el.style.opacity = '0';
     el.style.transition = 'opacity 0.2s ease';
     setTimeout(() => {
@@ -342,28 +397,33 @@ function showToast(title, message, isAlert = false, onClick = null) {
     return Number.isFinite(sec) && sec > 0 ? sec * 1000 : 0;
   };
   const scheduleAuto = () => {
-    if (autoTimer) clearTimeout(autoTimer);
+    cancelAuto();
     const ms = getAutoMs();
     if (ms > 0) autoTimer = setTimeout(dismiss, ms);
   };
-  el.addEventListener('mouseenter', () => {
-    if (autoTimer) {
-      clearTimeout(autoTimer);
-      autoTimer = null;
-    }
-  });
+  el._cancelAuto = cancelAuto;
+  el._rescheduleAuto = scheduleAuto;
+  el.addEventListener('mouseenter', cancelAuto);
   el.addEventListener('mouseleave', scheduleAuto);
   el.querySelector('.toast-close')?.addEventListener('click', e => {
     e.stopPropagation();
     dismiss();
   });
-  if (typeof onClick === 'function') {
-    el.addEventListener('click', () => {
-      onClick();
+  el.addEventListener('click', () => {
+    if (typeof el._onClick === 'function') {
+      el._onClick();
       dismiss();
-    });
-  }
+    }
+  });
   container.appendChild(el);
+
+  const activeToasts = [...container.querySelectorAll('.toast')].filter(t => t.dataset.dismissing !== '1');
+  while (activeToasts.length > TOAST_MAX_VISIBLE) {
+    const oldest = activeToasts.shift();
+    oldest._cancelAuto?.();
+    oldest.remove();
+  }
+
   syncToastStackBar();
   scheduleAuto();
 }
@@ -730,14 +790,16 @@ function triggerRiskSentinel(key, q, ruleText, title, msg, cooldownMs = 15 * 60 
 }
 
 function evaluateAlerts() {
-  let changed = false;
+  let alertsChanged = false;
+  let dsChanged = false;
+  let histChanged = false;
   const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
   for (const alert of state.portfolio.alerts) {
     // Daily pct alerts auto-reset on a new trading day
     if ((alert.type === 'pct_above' || alert.type === 'pct_below') && alert.triggeredAt && alert.triggeredDate !== todayStr) {
       alert.triggeredAt = null;
       alert.triggeredDate = null;
-      changed = true;
+      alertsChanged = true;
     }
     if (!alert.enabled || alert.triggeredAt) continue;
     const q = state.quotes[alert.symbol];
@@ -753,7 +815,8 @@ function evaluateAlerts() {
       const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
       alert.triggeredAt = nowStr;
       alert.triggeredDate = todayStr;
-      changed = true;
+      alertsChanged = true;
+      histChanged = true;
       const ruleText = formatRuleLabel(alert);
       const title = `预警触发 · ${q.name} (${q.code})`;
       const msg = `${ruleText}，当前现价 ¥${fmtNum(q.price)} (${fmtPct(q.changePct)})`;
@@ -787,7 +850,7 @@ function evaluateAlerts() {
     const baseCost = holding?.avgCost > 0 ? holding.avgCost : (ds.baseCost || q.price);
     if (!ds.baseCost) {
       ds.baseCost = baseCost;
-      changed = true;
+      dsChanged = true;
     }
 
     const stopPct = Math.max(0.5, Number(ds.trailDrawdownPct) || 5);
@@ -797,16 +860,16 @@ function evaluateAlerts() {
     const nextPeak = Math.max(prevPeak, q.price, Number(q.high) || 0);
     if (nextPeak > prevPeak) {
       ds.peakPrice = Number(nextPeak.toFixed(2));
-      changed = true;
+      dsChanged = true;
     }
 
     if (!ds.stopPrice) {
       ds.stopPrice = Number((Math.max(baseCost, ds.peakPrice || q.price) * (1 - stopPct / 100)).toFixed(2));
-      changed = true;
+      dsChanged = true;
     }
     if (!ds.targetPrice) {
       ds.targetPrice = Number((Math.max(baseCost, q.price) * (1 + tpPct / 100)).toFixed(2));
-      changed = true;
+      dsChanged = true;
     }
 
     // Dynamic Take-Profit hit -> notify & step up both targetPrice and stopPrice
@@ -817,7 +880,8 @@ function evaluateAlerts() {
       ds.targetPrice = nextTarget;
       ds.stopPrice = raisedStop;
       ds.breakevenLocked = raisedStop >= baseCost;
-      changed = true;
+      dsChanged = true;
+      histChanged = true;
       const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
       const title = `动态止盈触发 · ${q.name} (${q.code})`;
       const msg = `现价 ¥${fmtNum(q.price)} 突破止盈线 ¥${fmtNum(hitTarget)}，止损线上移至 ¥${fmtNum(raisedStop)}，新止盈 ¥${fmtNum(nextTarget)}`;
@@ -842,7 +906,8 @@ function evaluateAlerts() {
       const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
       ds.triggeredAt = nowStr;
       ds.triggeredDate = todayStr;
-      changed = true;
+      dsChanged = true;
+      histChanged = true;
       const kind = ds.breakevenLocked ? '移动锁盈触发' : '动态止损触发';
       const title = `${kind} · ${q.name} (${q.code})`;
       const msg = `现价 ¥${fmtNum(q.price)} 跌破动态止损线 ¥${fmtNum(ds.stopPrice)} (基准 ${stopPct}%)，建议减仓防守`;
@@ -875,7 +940,7 @@ function evaluateAlerts() {
         '冲高跌破分时均价线',
         `⚠️ 冲高回落预警 · ${q.name}`,
         `最高 ¥${fmtNum(q.high)}，现价 ¥${fmtNum(q.price)} 已跌破分时均价线 ¥${fmtNum(vwap)}，注意锁定利润`
-      )) changed = true;
+      )) histChanged = true;
     }
     if (h.avgCost > 0 && q.high >= h.avgCost * 1.02 && q.price <= h.avgCost * 1.004) {
       if (triggerRiskSentinel(
@@ -884,12 +949,16 @@ function evaluateAlerts() {
         '盈利回落至成本线附近',
         `🛡 成本保卫预警 · ${q.name}`,
         `盘中曾高于成本 ≥2%，现回落至成本 ¥${fmtNum(h.avgCost)} 附近（现价 ¥${fmtNum(q.price)}）`
-      )) changed = true;
+      )) histChanged = true;
     }
   }
 
-  if (changed) {
-    savePortfolio({ alerts: state.portfolio.alerts, alertHistory: state.portfolio.alertHistory });
+  if (alertsChanged || dsChanged || histChanged) {
+    const payload = {};
+    if (alertsChanged) payload.alerts = state.portfolio.alerts;
+    if (dsChanged) payload.dynamicStops = state.portfolio.dynamicStops;
+    if (histChanged) payload.alertHistory = state.portfolio.alertHistory;
+    savePortfolio(payload);
   }
 }
 
@@ -1747,10 +1816,13 @@ function startRiskTickerTimer() {
 async function recalibrateDynamicStops(showNotice = false) {
   const holdings = state.portfolio.holdings || [];
   if (!Array.isArray(state.portfolio.dynamicStops)) state.portfolio.dynamicStops = [];
+  if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
+  const optOutSet = new Set(state.portfolio.dynamicStopOptOut);
   let changed = false;
 
-  // Auto-ensure every held stock has a dynamic stop rule (default 5% / 5%)
+  // Auto-ensure every non-opted-out held stock has a dynamic stop rule (default 5% / 5%)
   for (const h of holdings) {
+    if (optOutSet.has(h.symbol)) continue;
     if (!state.portfolio.dynamicStops.some(d => d.symbol === h.symbol)) {
       const q = state.quotes[h.symbol];
       const curP = q?.price > 0 ? q.price : h.avgCost;
@@ -2433,8 +2505,16 @@ function bindEvents() {
         renderAlerts();
       }
     } else if (action === 'delete-ds') {
+      const targetDs = (state.portfolio.dynamicStops || []).find(x => x.id === btn.dataset.id);
       state.portfolio.dynamicStops = (state.portfolio.dynamicStops || []).filter(x => x.id !== btn.dataset.id);
-      await savePortfolio();
+      if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
+      if (targetDs?.symbol && !state.portfolio.dynamicStopOptOut.includes(targetDs.symbol)) {
+        state.portfolio.dynamicStopOptOut.push(targetDs.symbol);
+      }
+      await savePortfolio({
+        dynamicStops: state.portfolio.dynamicStops,
+        dynamicStopOptOut: state.portfolio.dynamicStopOptOut
+      });
       renderAlerts();
     } else if (action === 'reset-ds') {
       const ds = (state.portfolio.dynamicStops || []).find(x => x.id === btn.dataset.id);
@@ -2444,7 +2524,12 @@ function bindEvents() {
         ds.triggeredDate = null;
         if (q?.price > 0) ds.peakPrice = q.price;
         ds.enabled = true;
-        await savePortfolio();
+        if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
+        state.portfolio.dynamicStopOptOut = state.portfolio.dynamicStopOptOut.filter(s => s !== ds.symbol);
+        await savePortfolio({
+          dynamicStops: state.portfolio.dynamicStops,
+          dynamicStopOptOut: state.portfolio.dynamicStopOptOut
+        });
         renderAlerts();
       }
     }
@@ -2653,6 +2738,8 @@ function bindEvents() {
     const targetPrice = Number((curPrice * (1 + takeProfitStepPct / 100)).toFixed(2));
 
     if (!Array.isArray(state.portfolio.dynamicStops)) state.portfolio.dynamicStops = [];
+    if (!Array.isArray(state.portfolio.dynamicStopOptOut)) state.portfolio.dynamicStopOptOut = [];
+    state.portfolio.dynamicStopOptOut = state.portfolio.dynamicStopOptOut.filter(s => s !== sym);
     const existing = state.portfolio.dynamicStops.find(d => d.symbol === sym);
     if (existing) {
       existing.trailDrawdownPct = trailDrawdownPct;
@@ -2683,7 +2770,10 @@ function bindEvents() {
         triggeredDate: null
       });
     }
-    await savePortfolio();
+    await savePortfolio({
+      dynamicStops: state.portfolio.dynamicStops,
+      dynamicStopOptOut: state.portfolio.dynamicStopOptOut
+    });
     evaluateAlerts();
     renderAlerts();
     showToast('动态止盈止损已更新', `${q?.name || sym} · 止损 ¥${fmtNum(stopPrice)} (-${trailDrawdownPct}%) · 止盈 ¥${fmtNum(targetPrice)} (+${takeProfitStepPct}%)`);
@@ -2738,7 +2828,11 @@ function bindEvents() {
     try {
       const parsed = JSON.parse(await file.text());
       if (Array.isArray(parsed.holdings)) {
-        state.portfolio = parsed;
+        state.portfolio = {
+          ...parsed,
+          dynamicStops: Array.isArray(parsed.dynamicStops) ? parsed.dynamicStops : [],
+          dynamicStopOptOut: Array.isArray(parsed.dynamicStopOptOut) ? parsed.dynamicStopOptOut : []
+        };
         await savePortfolio();
         await ensureKlinesForWatchlist();
         await fetchQuotes();

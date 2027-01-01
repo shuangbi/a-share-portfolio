@@ -95,6 +95,8 @@ function getDefaultPortfolio() {
         createdAt: now
       }
     ],
+    dynamicStops: [],
+    dynamicStopOptOut: [],
     alertHistory: []
   };
 }
@@ -144,6 +146,9 @@ function normalizeStoreShape(raw) {
     watchlist: Array.isArray(raw.watchlist) ? raw.watchlist : [],
     alerts: Array.isArray(raw.alerts) ? raw.alerts : [],
     dynamicStops: Array.isArray(raw.dynamicStops) ? raw.dynamicStops : [],
+    dynamicStopOptOut: Array.isArray(raw.dynamicStopOptOut)
+      ? [...new Set(raw.dynamicStopOptOut.map(s => String(s || '').trim().toLowerCase()).filter(Boolean))]
+      : [],
     alertHistory: Array.isArray(raw.alertHistory) ? raw.alertHistory : []
   };
 }
@@ -170,6 +175,7 @@ function buildPortfolioView(store) {
     watchlist: store.watchlist,
     alerts: store.alerts,
     dynamicStops: store.dynamicStops || [],
+    dynamicStopOptOut: store.dynamicStopOptOut || [],
     alertHistory: store.alertHistory
   };
 }
@@ -223,6 +229,9 @@ function writePortfolio(payload) {
 
   if (Array.isArray(payload.alerts)) store.alerts = payload.alerts;
   if (Array.isArray(payload.dynamicStops)) store.dynamicStops = payload.dynamicStops;
+  if (Array.isArray(payload.dynamicStopOptOut)) {
+    store.dynamicStopOptOut = [...new Set(payload.dynamicStopOptOut.map(s => String(s || '').trim().toLowerCase()).filter(Boolean))];
+  }
   if (Array.isArray(payload.alertHistory)) store.alertHistory = payload.alertHistory;
 
   writeRawStore(store);
