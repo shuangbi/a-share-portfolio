@@ -1268,14 +1268,16 @@ function renderKPIs() {
   let marketValue = 0;
   let totalCost = 0;
   let dayPnl = 0;
+  const costFallbackSymbols = [];
 
   for (const h of state.portfolio.holdings) {
     const q = state.quotes[h.symbol];
-    const hasQ = q && q.source !== 'no_data' && isFiniteNum(q.price);
+    const hasQ = q && q.source !== 'no_data' && isFiniteNum(q.price) && Number(q.price) > 0;
     const shares = isFiniteNum(h.shares) ? Number(h.shares) : 0;
     const avgCost = isFiniteNum(h.avgCost) ? Number(h.avgCost) : 0;
+    if (!hasQ) costFallbackSymbols.push(h.symbol);
     const price = hasQ ? Number(q.price) : avgCost;
-    const prevClose = hasQ && isFiniteNum(q.prevClose) ? Number(q.prevClose) : avgCost;
+    const prevClose = hasQ && isFiniteNum(q.prevClose) && Number(q.prevClose) > 0 ? Number(q.prevClose) : avgCost;
     marketValue += price * shares;
     totalCost += avgCost * shares;
     dayPnl += (price - prevClose) * shares;
@@ -1289,7 +1291,8 @@ function renderKPIs() {
     if (!isFiniteNum(t.price) || !isFiniteNum(t.shares)) continue;
     const q = state.quotes[t.symbol];
     const h = state.portfolio.holdings.find(x => x.symbol === t.symbol);
-    const prevClose = q && isFiniteNum(q.prevClose) ? Number(q.prevClose) : (h && isFiniteNum(h.avgCost) ? Number(h.avgCost) : Number(t.price));
+    const hasPrevClose = q && q.source !== 'no_data' && isFiniteNum(q.prevClose) && Number(q.prevClose) > 0;
+    const prevClose = hasPrevClose ? Number(q.prevClose) : (h && isFiniteNum(h.avgCost) ? Number(h.avgCost) : Number(t.price));
     const diff = (Number(t.price) - prevClose) * Number(t.shares);
     if (t.side === 'SELL') dayPnl += diff;
     else if (t.side === 'BUY') dayPnl -= diff;
@@ -1330,7 +1333,42 @@ function renderKPIs() {
   totEl.className = `kpi-value mono ${dirClass(totalPnl)}`;
   totPctEl.className = `mono ${state.showTotalMarketValue ? dirClass(totalPnl) : 'muted'}`;
 
-  return { marketValue, cash, totalAssets };
+  const hasCostFallback = costFallbackSymbols.length > 0;
+  const fallbackNames = costFallbackSymbols.map(sym => {
+    const h = state.portfolio.holdings.find(x => x.symbol === sym);
+    const q = state.quotes[sym];
+    return q?.name || h?.name || sym;
+  });
+  const fallbackTitle = hasCostFallback
+    ? `以下持仓暂无有效行情，已按成本价估算：${fallbackNames.join('、')}`
+    : '';
+  const fallbackNote = hasCostFallback ? ` · 含${costFallbackSymbols.length}只按成本` : '';
+  const kpiCards = [
+    document.getElementById('kpi-card-assets'),
+    document.getElementById('kpi-card-market-value'),
+    dayEl?.closest('.kpi-card'),
+    totEl?.closest('.kpi-card')
+  ].filter(Boolean);
+  for (const card of kpiCards) {
+    if (hasCostFallback) card.title = fallbackTitle;
+    else card.removeAttribute('title');
+    const sub = card.querySelector('.kpi-sub');
+    if (!sub) continue;
+    let noteEl = sub.querySelector('[data-cost-fallback-note]');
+    if (hasCostFallback) {
+      if (!noteEl) {
+        noteEl = document.createElement('span');
+        noteEl.className = 'muted';
+        noteEl.dataset.costFallbackNote = '1';
+        sub.appendChild(noteEl);
+      }
+      noteEl.textContent = fallbackNote;
+    } else if (noteEl) {
+      noteEl.remove();
+    }
+  }
+
+  return { marketValue, cash, totalAssets, costFallbackSymbols };
 }
 
 function getBeijingDateStr(date = new Date()) {
@@ -1716,25 +1754,39 @@ function renderTrades() {
   }).join('');
 }
 
-function renderAllocation(marketValue, cash, totalAssets) {
+function renderAllocation(marketValue, cash, totalAssets, costFallbackSymbols = []) {
   const chartEl = document.getElementById('allocation-chart');
   const legendEl = document.getElementById('allocation-legend');
+  const allocCard = document.getElementById('kpi-card-allocation');
+  const fallbackSet = new Set(costFallbackSymbols || []);
 
   const slices = state.portfolio.holdings.map((h, i) => {
     const q = state.quotes[h.symbol];
-    const price = q && q.source !== 'no_data' && isFiniteNum(q.price) ? Number(q.price) : (isFiniteNum(h.avgCost) ? Number(h.avgCost) : 0);
+    const hasQ = q && q.source !== 'no_data' && isFiniteNum(q.price) && Number(q.price) > 0;
+    const isCostFallback = !hasQ || fallbackSet.has(h.symbol);
+    const price = hasQ ? Number(q.price) : (isFiniteNum(h.avgCost) ? Number(h.avgCost) : 0);
     const shares = isFiniteNum(h.shares) ? Number(h.shares) : 0;
     const val = price * shares;
     return {
       symbol: h.symbol,
       label: q?.name || h.name || h.symbol || '—',
       value: val,
-      color: DONUT_COLORS[i % (DONUT_COLORS.length - 1)]
+      color: DONUT_COLORS[i % (DONUT_COLORS.length - 1)],
+      isCostFallback
     };
   });
 
+  const fallbackLabels = slices.filter(s => s.isCostFallback).map(s => s.label);
+  if (allocCard) {
+    if (fallbackLabels.length) {
+      allocCard.title = `以下持仓暂无有效行情，已按成本价估算：${fallbackLabels.join('、')}`;
+    } else {
+      allocCard.removeAttribute('title');
+    }
+  }
+
   if (cash > 0) {
-    slices.push({ label: '可用现金', value: cash, color: '#475569' });
+    slices.push({ label: '可用现金', value: cash, color: '#475569', isCostFallback: false });
   }
 
   if (totalAssets <= 0 || !slices.length) {
@@ -1766,9 +1818,10 @@ function renderAllocation(marketValue, cash, totalAssets) {
 
   legendEl.innerHTML = slices.map(s => {
     const pct = totalAssets > 0 && isFiniteNum(s.value) ? `${((Number(s.value) / totalAssets) * 100).toFixed(1)}%` : '—';
+    const costTag = s.isCostFallback ? `<span class="muted" title="暂无有效行情，按成本价估算">（按成本）</span>` : '';
     return `
       <li class="legend-item">
-        <span class="legend-left ${s.symbol ? 'stock-link' : ''}" ${s.symbol ? `data-kline-symbol="${esc(s.symbol)}" data-kline-name="${esc(s.label)}" title="点击查看行情与K线"` : ''}><span class="legend-dot" style="background:${s.color}"></span>${esc(s.label)}</span>
+        <span class="legend-left ${s.symbol ? 'stock-link' : ''}" ${s.symbol ? `data-kline-symbol="${esc(s.symbol)}" data-kline-name="${esc(s.label)}" title="点击查看行情与K线"` : ''}><span class="legend-dot" style="background:${s.color}"></span>${esc(s.label)}${costTag}</span>
         <span class="mono">${pct}${state.showTotalMarketValue ? ` · ${fmtMoney(s.value)}` : ''}</span>
       </li>
     `;
@@ -2067,11 +2120,11 @@ function renderAll() {
   renderPortfolioSelector();
   renderHoldingsRiskTicker();
   renderIndices();
-  const { marketValue, cash, totalAssets } = renderKPIs();
+  const { marketValue, cash, totalAssets, costFallbackSymbols } = renderKPIs();
   renderHoldings(totalAssets);
   renderWatchlist();
   renderTrades();
-  renderAllocation(marketValue, cash, totalAssets);
+  renderAllocation(marketValue, cash, totalAssets, costFallbackSymbols);
   renderAlerts();
   if (document.getElementById('tab-quote')?.classList.contains('active')) {
     renderQuoteStockSidebar();
@@ -2524,9 +2577,8 @@ function bindEvents() {
     const prevPortfolioJson = JSON.stringify(state.portfolio);
     const holdings = state.portfolio.holdings;
     const applyHoldingEffect = (side, qty, amt, dateStr, reverse = false) => {
-      const effSide = reverse ? (side === 'BUY' ? 'SELL' : 'BUY') : side;
       const idx = holdings.findIndex(h => h.symbol === sym);
-      if (effSide === 'BUY') {
+      if (side === 'BUY' && !reverse) {
         if (idx >= 0) {
           const cur = holdings[idx];
           const newShares = cur.shares + qty;
@@ -2538,19 +2590,47 @@ function bindEvents() {
         }
         if (syncCash) state.portfolio.cash = Math.max(0, Number((state.portfolio.cash - amt).toFixed(2)));
         return true;
-      } else {
+      }
+      if (side === 'SELL' && !reverse) {
         if (idx < 0 || holdings[idx].shares < qty) return false;
         const cur = holdings[idx];
         const remShares = cur.shares - qty;
         if (remShares === 0) {
           holdings.splice(idx, 1);
         } else {
-          cur.avgCost = Number(((cur.avgCost * cur.shares - amt) / remShares).toFixed(3));
+          // Moving-average cost basis: reduce total cost by avgCost * qty so unit cost stays unchanged
+          const remCost = cur.avgCost * cur.shares - cur.avgCost * qty;
+          cur.avgCost = Number((remCost / remShares).toFixed(3));
           cur.shares = remShares;
         }
         if (syncCash) state.portfolio.cash = Number((state.portfolio.cash + amt).toFixed(2));
         return true;
       }
+      if (side === 'BUY' && reverse) {
+        // Reversing a BUY: deduct original buy amount from cost basis
+        if (idx < 0 || holdings[idx].shares < qty) return false;
+        const cur = holdings[idx];
+        const remShares = cur.shares - qty;
+        if (remShares === 0) {
+          holdings.splice(idx, 1);
+        } else {
+          const nextTotal = cur.avgCost * cur.shares - amt;
+          cur.avgCost = nextTotal >= 0 ? Number((nextTotal / remShares).toFixed(3)) : cur.avgCost;
+          cur.shares = remShares;
+        }
+        if (syncCash) state.portfolio.cash = Number((state.portfolio.cash + amt).toFixed(2));
+        return true;
+      }
+      // Reversing a SELL: restore shares while keeping existing unit cost unchanged
+      if (idx >= 0) {
+        const cur = holdings[idx];
+        cur.shares = cur.shares + qty;
+        if (!cur.openedAt || dateStr < cur.openedAt) cur.openedAt = dateStr;
+      } else {
+        holdings.push({ symbol: sym, code: sym.slice(2), name, shares: qty, avgCost: Number((amt / qty).toFixed(3)), openedAt: dateStr });
+      }
+      if (syncCash) state.portfolio.cash = Math.max(0, Number((state.portfolio.cash - amt).toFixed(2)));
+      return true;
     };
 
     if (state.editingTradeId) {
@@ -2559,12 +2639,17 @@ function bindEvents() {
       const old = state.portfolio.trades[tIdx];
       const oldDate = String(old.time || '').replace(/\//g, '-').slice(0, 10);
       const oldTimePart = String(old.time || '').slice(11) || '15:00:00';
-      // Reverse old holding effect first, then apply new holding effect
-      applyHoldingEffect(old.side, Number(old.shares), Number(old.amount), oldDate, true);
+      // Reverse old holding effect first; abort and restore snapshot if reversal fails
+      if (!applyHoldingEffect(old.side, Number(old.shares), Number(old.amount), oldDate, true)) {
+        state.portfolio = JSON.parse(prevPortfolioJson);
+        renderAll();
+        return showToast('回滚原交易失败', '当前持仓不足以撤销原交易记录，已中止修改', true);
+      }
       if (!applyHoldingEffect(state.tradeSide, shares, amount, tradeDate, false)) {
-        // Rollback if sell exceeds holdings
-        applyHoldingEffect(old.side, Number(old.shares), Number(old.amount), oldDate, false);
-        return showToast('持仓不足', '修改后的卖出股数不能大于当前持仓数量');
+        // Rollback to exact pre-edit snapshot if applying new trade fails
+        state.portfolio = JSON.parse(prevPortfolioJson);
+        renderAll();
+        return showToast('持仓不足', '修改后的卖出股数不能大于当前持仓数量，已中止并回滚原交易', true);
       }
       state.portfolio.trades[tIdx] = {
         ...old,
@@ -2656,9 +2741,7 @@ function bindEvents() {
       } else if (t.side === 'SELL') {
         if (hIdx >= 0) {
           const cur = holdings[hIdx];
-          const newShares = cur.shares + Number(t.shares);
-          cur.avgCost = Number(((cur.avgCost * cur.shares + Number(t.amount)) / newShares).toFixed(3));
-          cur.shares = newShares;
+          cur.shares = cur.shares + Number(t.shares);
         } else {
           holdings.push({ symbol: t.symbol, code: t.symbol.slice(2), name: t.name, shares: Number(t.shares), avgCost: Number(t.price), openedAt: String(t.time || '').slice(0, 10) });
         }

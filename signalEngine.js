@@ -40,7 +40,8 @@ function calcRSI(closes, period = 6) {
   }
   let avgGain = gains / period;
   let avgLoss = losses / period;
-  out[period] = avgLoss === 0 ? 100 : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+  const rsiOf = (g, l) => (g === 0 && l === 0 ? 50 : l === 0 ? 100 : g === 0 ? 0 : Number((100 - 100 / (1 + g / l)).toFixed(2)));
+  out[period] = rsiOf(avgGain, avgLoss);
 
   for (let i = period + 1; i < closes.length; i++) {
     const diff = closes[i] - closes[i - 1];
@@ -48,7 +49,7 @@ function calcRSI(closes, period = 6) {
     const l = diff < 0 ? -diff : 0;
     avgGain = (avgGain * (period - 1) + g) / period;
     avgLoss = (avgLoss * (period - 1) + l) / period;
-    out[i] = avgLoss === 0 ? 100 : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+    out[i] = rsiOf(avgGain, avgLoss);
   }
   return out;
 }
