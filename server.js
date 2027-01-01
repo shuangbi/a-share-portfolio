@@ -61,6 +61,10 @@ const {
   fetchSectorIntraday,
   fetchSectorStocks
 } = require('./sectorEngine');
+const {
+  analyzePortfolioRisk,
+  loadNavSeriesFromDigestReports
+} = require('./portfolioRiskEngine');
 
 const PY_LETTERS = 'abcdefghjklmnopqrstwxyz'.split('');
 const PY_BOUNDS = '啊芭擦搭蛾发噶哈击喀垃妈拿哦啪期然撒塌挖昔压匝'.split('');
@@ -1399,6 +1403,33 @@ async function fetchAllAShareMedian(mode = 'auto') {
   if (pathname === '/api/portfolio' && req.method === 'GET') {
     const portfolio = readPortfolio();
     return sendJson(res, 200, portfolio);
+  }
+
+  if (pathname === '/api/portfolio/risk' && req.method === 'GET') {
+    try {
+      const portfolio = readPortfolio();
+      const holdingSyms = [...new Set(
+        (portfolio.holdings || []).map(h => normalizeSymbol(h?.symbol)).filter(Boolean)
+      )];
+      const live = holdingSyms.length > 0
+        ? await fetchLiveQuotesMultiSource(holdingSyms)
+        : { map: new Map(), source: 'empty' };
+      const quotesMap = live?.source === 'sim' ? new Map() : (live?.map || new Map());
+      const sectors = loadShenwanSectors();
+      const navSeries = loadNavSeriesFromDigestReports();
+      const risk = analyzePortfolioRisk({
+        portfolio,
+        quotes: quotesMap,
+        sectors,
+        navSeries
+      });
+      return sendJson(res, 200, {
+        ...risk,
+        quoteSource: live?.source || 'empty'
+      });
+    } catch (err) {
+      return sendJson(res, 500, { error: err?.message || 'Failed to compute portfolio risk' });
+    }
   }
 
   if (pathname === '/api/portfolio' && req.method === 'PUT') {

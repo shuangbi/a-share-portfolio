@@ -188,6 +188,22 @@
             </table>
           </div>
 
+          <div class="sub-panel-card" id="portfolio-risk-panel">
+            <div class="sub-section-title" style="margin-top:0;padding-left:0;padding-right:0;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <div class="btn-row" style="flex-wrap:wrap;gap:6px;">
+                <span>📊 组合风险分析</span>
+                <span id="risk-status-badges" class="btn-row" style="gap:5px;flex-wrap:wrap;"></span>
+              </div>
+              <div class="btn-row" style="gap:6px;">
+                <span id="risk-updated-meta" class="muted mono" style="font-size:11px;">等待加载...</span>
+                <button type="button" id="btn-refresh-risk" class="btn btn-ghost btn-xs">↻ 刷新</button>
+              </div>
+            </div>
+            <div id="portfolio-risk-body">
+              <div class="muted" style="font-size:12px;padding:6px 0;">正在计算集中度、行业暴露与历史回撤...</div>
+            </div>
+          </div>
+
           <div class="sub-panel-card">
             <div class="sub-section-title" style="margin-top:0;justify-content:space-between;">
               <span data-i18n="panel.alerts">价格预警与通知</span>

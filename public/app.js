@@ -5,6 +5,7 @@ import { initT0Trainer } from './t0Trainer.js';
 import { initMacroMonitor } from './macroMonitor.js';
 import { initEtfVolumeMonitor } from './etfMonitor.js';
 import { initLimitUpView } from './limitUpView.js';
+import { initPortfolioRisk } from './portfolioRisk.js';
 import { getLang, setLang, applyI18n } from './i18n.js';
 import { renderIntradayChartPro, renderKlineChartPro } from './chartPro.js';
 
@@ -116,6 +117,7 @@ const state = {
 };
 
 let screenerDigestApi = null;
+let portfolioRiskApi = null;
 
 function applyMarketValueVisibility(showMv) {
   state.showTotalMarketValue = Boolean(showMv);
@@ -130,6 +132,7 @@ function applyMarketValueVisibility(showMv) {
   document.getElementById('kpi-card-assets')?.classList.toggle('hidden', !state.showTotalMarketValue);
   document.getElementById('kpi-card-market-value')?.classList.toggle('hidden', !state.showTotalMarketValue);
   document.getElementById('kpi-grid')?.classList.toggle('compact-kpi', !state.showTotalMarketValue);
+  portfolioRiskApi?.syncVisibility();
 }
 
 // --- Formatting & Helpers ---
@@ -2126,6 +2129,14 @@ function renderAll() {
   renderTrades();
   renderAllocation(marketValue, cash, totalAssets, costFallbackSymbols);
   renderAlerts();
+  if (portfolioRiskApi) {
+    const pfSig = [
+      state.portfolio.activePortfolioId || '',
+      state.portfolio.cash ?? 0,
+      ...(state.portfolio.holdings || []).map(h => `${h.symbol}:${h.shares}:${h.avgCost}`)
+    ].join('|');
+    portfolioRiskApi.refresh(false, pfSig);
+  }
   if (document.getElementById('tab-quote')?.classList.contains('active')) {
     renderQuoteStockSidebar();
   }
@@ -4687,6 +4698,12 @@ async function init() {
 
   safeRunModule('做T训练', () => initT0Trainer({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr)
+  }));
+
+  portfolioRiskApi = safeRunModule('组合风险分析', () => initPortfolioRisk({
+    showToast: (title, msg, isErr) => showToast(title, msg, isErr),
+    openKlineModal: (sym, name, period) => openKlineModal(sym, name, period),
+    getShowMarketValue: () => state.showTotalMarketValue
   }));
 }
 
