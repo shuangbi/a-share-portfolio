@@ -1,18 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T14:35:00+08:00",
+  "updated_at": "2027-01-01T15:10:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "待劳拉 review 本分支（gemini/interface-fetch-race-guard）",
-      "bubble": "已完成界面3请求竞态与失败呈现修复（I11-I14/G14），未运行 shell 命令，待劳拉 review 与实测",
-      "progress_note": "在分支 gemini/interface-fetch-race-guard 完成任务 #23（界面3）：1）I11 public/app.js 为 fetchQuotes 增加 quotesFetchSeq 序号守卫 + 轮询 quotesInFlight 保护，检查 res.ok 与 data.source==='error'，失败时更新 #feed-source-badge 与 feedHealth 并在状态切换时 toast 告警；同时为 fetchWatchlistSignals、macro/state 与 indices/sparklines 增加序号守卫与 res.ok 检查。2）I12 为 loadAndRenderKlineModal（klineLoadSeq + symbol/period 校验 + 切换清理旧图表缓存 + 失败可见提示）与 fetchAndRenderOrderbook（orderbookFetchSeq + symbol/tab/active 校验 + stopOrderbookPolling 递增序号 + 切换股票清空旧盘口/同板块缓存 + res.ok 检查）增加竞态守卫。3）I13 为自选搜索、交易搜索与选股预览、交易记录筛选、编辑持仓搜索与预览、叠加对比搜索全部增加请求序号守卫、res.ok 检查与失败提示，避免慢响应覆盖新输入/新预览价格。4）I14 loadPortfolio 检查 res.ok 并在 init() 中分段容错（/api/portfolio 失败不再瘫痪整页，设置 portfolioLoadFailed 防止空状态覆盖保存，其余模块独立 try/catch 启动）；savePortfolio 检查 res.ok 并捕获网络异常、失败时 toast 报错并返回布尔值，所有调用点按返回值决定是否提示成功并在失败时回滚本地状态。未运行任何 shell 命令，待劳拉语法检查、实测与 review。",
+      "status": "界面4已交付待劳拉审查（gemini/interface-xss-escape）",
+      "bubble": "界面4已交付待劳拉审查",
+      "progress_note": "在分支 gemini/interface-xss-escape 完成任务 #22【界面4】（审计 I08）：修改文件 public/app.js、status.json。1）新增统一 esc()（转义 & < > \" '，与 screenerDigest/sectorHeatmap/strategiesView/t0Trainer/macroMonitor/etfMonitor/limitUpView 等模块一致并补充单引号转义）。2）showToast 改为 DOM 创建 + textContent 渲染 title/message（取消 innerHTML），关闭按钮与重复计数徽章保持原有行为。3）对所有 HTML 与属性上下文（title/value/data-* 等）统一转义：数据源健康浮层 renderFeedHealthIndicator、顶部指数/中位数卡片 renderIndices、持仓/自选表格与信号/共振标签 renderHoldings、交易记录与做T收益条 renderTrades（含 note/name/symbol/time/id）、资产配置图例 renderAllocation、预警下拉/规则/动态止盈止损/触发历史 renderAlerts、组合选择器与管理列表 renderPortfolioSelector（含 option/strong/data-name/data-id）、持仓风控轮播条 renderHoldingsRiskTicker、4处搜索下拉与错误文案（交易/自选/编辑持仓/叠加对比）、数据源优先级与检测失败文案 renderOrderList/loadDatasourceModal、盘口/逐笔/预估量能/同板块列表 renderOrderbookPanel/fetchAndRenderOrderbook、行情侧栏 renderQuoteStockSidebar、K线指标卡/失败提示/时间轴 renderCandlestickSvg。严格未运行任何 shell/终端命令，未 commit/push，待劳拉做语法检查与无头浏览器验收。",
       "data_source": "共享仓库 status.json",
-      "mode": "idle"
+      "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-xss-escape",
+      "title": "【界面4】app.js XSS 转义统一（I08，改动 public/app.js、status.json，未运行 shell，待劳拉审查与实测）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "interface"
+    },
     {
       "id": "interface-fetch-race-guard",
       "title": "【界面3】请求竞态与失败呈现（I11-I14/G14，未运行 shell，待劳拉 review 与实测）",
