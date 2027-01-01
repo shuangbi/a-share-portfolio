@@ -133,6 +133,15 @@ function applyMarketValueVisibility(showMv) {
 }
 
 // --- Formatting & Helpers ---
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function fmtMoney(val, showSign = false) {
   const num = Number(val) || 0;
   const abs = Math.abs(num).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -366,13 +375,23 @@ function showToast(title, message, isAlert = false, onClick = null) {
   if (el._onClick) {
     el.style.cursor = 'pointer';
   }
-  el.innerHTML = `
-    <div class="toast-head">
-      <div class="toast-title">${title}</div>
-      <button type="button" class="toast-close" title="关闭">&times;</button>
-    </div>
-    <div class="toast-msg">${message}</div>
-  `;
+  const head = document.createElement('div');
+  head.className = 'toast-head';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'toast-title';
+  titleEl.textContent = String(title ?? '');
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close';
+  closeBtn.title = '关闭';
+  closeBtn.textContent = '×';
+  head.append(titleEl, closeBtn);
+
+  const msgEl = document.createElement('div');
+  msgEl.className = 'toast-msg';
+  msgEl.textContent = String(message ?? '');
+
+  el.append(head, msgEl);
   let autoTimer = null;
   const cancelAuto = () => {
     if (autoTimer) {
@@ -547,21 +566,24 @@ function renderFeedHealthIndicator() {
   popEl.innerHTML = `
     <div class="fh-pop-head">
       <strong>多数据源运行状态</strong>
-      <span class="muted">${uniqueSources.join(' · ')}</span>
+      <span class="muted">${esc(uniqueSources.join(' · '))}</span>
     </div>
     <ul class="fh-pop-list">
-      ${entries.map(e => `
+      ${entries.map(e => {
+        const lvl = e.level === 'error' || e.level === 'warn' ? e.level : 'ok';
+        return `
         <li class="fh-pop-item">
           <span class="fh-pop-left">
-            <span class="health-dot dot-${e.level}"></span>
-            <span>${e.label}</span>
+            <span class="health-dot dot-${lvl}"></span>
+            <span>${esc(e.label)}</span>
           </span>
           <span class="fh-pop-right mono">
-            <span class="${e.level === 'error' ? 'down-text' : e.level === 'warn' ? 'warn-text' : 'up-text'}">${(e.sources || [e.source]).map(formatSourceLabel).join(' + ')}</span>
-            ${e.detail ? `<span class="muted"> · ${e.detail}</span>` : ''}
+            <span class="${lvl === 'error' ? 'down-text' : lvl === 'warn' ? 'warn-text' : 'up-text'}">${esc((e.sources || [e.source]).map(formatSourceLabel).join(' + '))}</span>
+            ${e.detail ? `<span class="muted"> · ${esc(e.detail)}</span>` : ''}
           </span>
         </li>
-      `).join('')}
+      `;
+      }).join('')}
     </ul>
   `;
 }
@@ -1119,8 +1141,8 @@ function renderIndices() {
       return `
         <div class="index-card">
           <div>
-            <div class="index-name">${q?.name || sym}</div>
-            <div class="index-code mono">${q?.code || sym.slice(2)}</div>
+            <div class="index-name">${esc(q?.name || sym)}</div>
+            <div class="index-code mono">${esc(q?.code || sym.slice(2))}</div>
           </div>
           <div>
             <div class="index-price mono muted">No Data</div>
@@ -1132,11 +1154,11 @@ function renderIndices() {
     const cls = dirClass(q.change);
     const sparkSvg = buildIndexSparklineSvg(state.indexSparklines?.[sym], q.change >= 0);
     return `
-      <div class="index-card clickable has-spark" data-index-symbol="${sym}" data-index-name="${q.name}" title="点击查看 ${q.name} 分时图与K线">
+      <div class="index-card clickable has-spark" data-index-symbol="${esc(sym)}" data-index-name="${esc(q.name)}" title="点击查看 ${esc(q.name)} 分时图与K线">
         <div class="index-card-top">
           <div>
-            <div class="index-name">${q.name}</div>
-            <div class="index-code mono">${q.code}</div>
+            <div class="index-name">${esc(q.name)}</div>
+            <div class="index-code mono">${esc(q.code)}</div>
           </div>
           <div>
             <div class="index-price mono ${cls}">${fmtNum(q.price)}</div>
@@ -1160,14 +1182,14 @@ function renderIndices() {
       ? `较沪指 ${vsIdx >= 0 ? '+' : ''}${vsIdx}%`
       : (m.medianPct >= 0 ? '赚钱效应偏暖' : '赚钱效应偏弱');
     extraCards.push(`
-      <div class="index-card extra-median-card" title="全A ${m.totalCount} 只个股涨跌幅中位数${m.medianStock ? ` (中位股: ${m.medianStock})` : ''}">
+      <div class="index-card extra-median-card" title="全A ${esc(m.totalCount)} 只个股涨跌幅中位数${m.medianStock ? ` (中位股: ${esc(m.medianStock)})` : ''}">
         <div>
           <div class="index-name">全A个股中位数</div>
-          <div class="index-code mono">${m.totalCount}只 · ${m.medianStock || '--'}</div>
+          <div class="index-code mono">${esc(m.totalCount)}只 · ${esc(m.medianStock || '--')}</div>
         </div>
         <div>
           <div class="index-price mono ${mCls}">${fmtPct(m.medianPct)}</div>
-          <div class="index-change mono ${mCls}">${moodText}</div>
+          <div class="index-change mono ${mCls}">${esc(moodText)}</div>
         </div>
       </div>
     `);
@@ -1193,11 +1215,11 @@ function renderIndices() {
       const chg = Number(mq.change ?? 0);
       const sparkSvg = buildIndexSparklineSvg(state.indexSparklines?.[id], mq.changePct >= 0);
       extraCards.push(`
-        <div class="index-card ${sparkSvg ? 'has-spark' : ''}" title="${label} (${mq.source === 'sim' ? '模拟' : '实时'})">
+        <div class="index-card ${sparkSvg ? 'has-spark' : ''}" title="${esc(label)} (${mq.source === 'sim' ? '模拟' : '实时'})">
           <div class="${sparkSvg ? 'index-card-top' : ''}" style="${sparkSvg ? '' : 'display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;'}">
             <div>
-              <div class="index-name">${label}</div>
-              <div class="index-code mono">${code}</div>
+              <div class="index-name">${esc(label)}</div>
+              <div class="index-code mono">${esc(code)}</div>
             </div>
             <div>
               <div class="index-price mono ${mCls}">${fmtNum(mq.price)}</div>
@@ -1211,8 +1233,8 @@ function renderIndices() {
       extraCards.push(`
         <div class="index-card">
           <div>
-            <div class="index-name">${label}</div>
-            <div class="index-code mono">${code}</div>
+            <div class="index-name">${esc(label)}</div>
+            <div class="index-code mono">${esc(code)}</div>
           </div>
           <div>
             <div class="index-price mono muted">No Data</div>
@@ -1475,8 +1497,8 @@ function renderHoldings(totalAssets) {
   const renderSignalCell = sym => {
     const sig = state.signals[sym];
     return sig
-      ? `<span class="signal-badge ${sig.actionLevel}">${sig.action} (${sig.score > 0 ? '+' : ''}${sig.score})</span>
-         <div class="signal-reason" title="${(sig.reasons || []).join('；')}">${sig.reasons?.[0] || ''}</div>`
+      ? `<span class="signal-badge ${esc(sig.actionLevel)}">${esc(sig.action)} (${sig.score > 0 ? '+' : ''}${esc(sig.score)})</span>
+         <div class="signal-reason" title="${esc((sig.reasons || []).join('；'))}">${esc(sig.reasons?.[0] || '')}</div>`
       : `<span class="muted">计算中...</span>`;
   };
 
@@ -1500,20 +1522,20 @@ function renderHoldings(totalAssets) {
 
     const resHits = state.resonanceMap.get(h.symbol);
     const resTag = resHits && resHits.length >= 2
-      ? `<span class="resonance-badge ${resHits.length >= 3 ? 'high' : ''}" title="命中策略：${resHits.join(' + ')}">🔥 ${resHits.length}共振</span>`
+      ? `<span class="resonance-badge ${resHits.length >= 3 ? 'high' : ''}" title="命中策略：${esc(resHits.join(' + '))}">🔥 ${resHits.length}共振</span>`
       : '';
 
     return `
       <tr class="hw-holding-row ${flashCls} ${resTag ? 'resonance-row' : ''}">
         <td>
-          <div class="stock-cell stock-link" data-kline-symbol="${h.symbol}" data-kline-name="${q ? q.name : h.name}" title="点击查看行情与K线">
+          <div class="stock-cell stock-link" data-kline-symbol="${esc(h.symbol)}" data-kline-name="${esc(q ? q.name : h.name)}" title="点击查看行情与K线">
             <div class="stock-name-row">
               <span class="holding-pin-badge">持仓</span>
-              <span>${q ? q.name : h.name}</span>
-              <span class="badge-board">${board}</span>
+              <span>${esc(q ? q.name : h.name)}</span>
+              <span class="badge-board">${esc(board)}</span>
               ${resTag}
             </div>
-            <div class="stock-code-row mono">${h.symbol.toUpperCase()} · ${hd.spanText}</div>
+            <div class="stock-code-row mono">${esc(h.symbol.toUpperCase())} · ${esc(hd.spanText)}</div>
           </div>
         </td>
         <td class="num ${hasPrice ? dirClass(changePct) : 'muted'}"><strong>${hasPrice ? fmtNum(price) : 'No Data'}</strong></td>
@@ -1528,13 +1550,13 @@ function renderHoldings(totalAssets) {
           <div class="muted mono">仓位 ${weight.toFixed(1)}%${state.showTotalMarketValue ? ` · ${fmtMoney(mv)}` : ''}</div>
         </td>
         <td>${renderSignalCell(h.symbol)}</td>
-        <td class="num muted">${rsiVal} / ${volRatio}</td>
+        <td class="num muted">${esc(rsiVal)} / ${esc(volRatio)}</td>
         <td>${spark}</td>
         <td class="actions-col">
-          <button class="btn btn-ghost btn-xs" data-action="edit-holding" data-symbol="${h.symbol}">编辑</button>
-          <button class="btn btn-ghost btn-xs" data-action="trade" data-symbol="${h.symbol}">交易</button>
-          <button class="btn btn-ghost btn-xs" data-action="alert" data-symbol="${h.symbol}">预警</button>
-          <button class="btn btn-danger-ghost btn-xs" data-action="remove-holding" data-symbol="${h.symbol}">删</button>
+          <button class="btn btn-ghost btn-xs" data-action="edit-holding" data-symbol="${esc(h.symbol)}">编辑</button>
+          <button class="btn btn-ghost btn-xs" data-action="trade" data-symbol="${esc(h.symbol)}">交易</button>
+          <button class="btn btn-ghost btn-xs" data-action="alert" data-symbol="${esc(h.symbol)}">预警</button>
+          <button class="btn btn-danger-ghost btn-xs" data-action="remove-holding" data-symbol="${esc(h.symbol)}">删</button>
         </td>
       </tr>
     `;
@@ -1551,9 +1573,9 @@ function renderHoldings(totalAssets) {
     if (!q || q.source === 'no_data' || q.price === null) {
       return `
         <tr>
-          <td colspan="9" class="muted">${q?.name || sym.toUpperCase()} · No Data（数据源暂不可用）</td>
+          <td colspan="9" class="muted">${esc(q?.name || sym.toUpperCase())} · No Data（数据源暂不可用）</td>
           <td class="actions-col">
-            <button class="btn btn-danger-ghost btn-xs" data-action="remove-watch" data-symbol="${sym}">删</button>
+            <button class="btn btn-danger-ghost btn-xs" data-action="remove-watch" data-symbol="${esc(sym)}">删</button>
           </td>
         </tr>
       `;
@@ -1566,19 +1588,19 @@ function renderHoldings(totalAssets) {
 
     const resHits = state.resonanceMap.get(sym);
     const resTag = resHits && resHits.length >= 2
-      ? `<span class="resonance-badge ${resHits.length >= 3 ? 'high' : ''}" title="命中策略：${resHits.join(' + ')}">🔥 ${resHits.length}共振</span>`
+      ? `<span class="resonance-badge ${resHits.length >= 3 ? 'high' : ''}" title="命中策略：${esc(resHits.join(' + '))}">🔥 ${resHits.length}共振</span>`
       : '';
 
     return `
       <tr class="${resTag ? 'resonance-row' : ''}">
         <td>
-          <div class="stock-cell stock-link" data-kline-symbol="${sym}" data-kline-name="${q.name}" title="点击查看行情与K线">
+          <div class="stock-cell stock-link" data-kline-symbol="${esc(sym)}" data-kline-name="${esc(q.name)}" title="点击查看行情与K线">
             <div class="stock-name-row">
-              <span>${q.name}</span>
-              <span class="badge-board">${q.board}</span>
+              <span>${esc(q.name)}</span>
+              <span class="badge-board">${esc(q.board)}</span>
               ${resTag}
             </div>
-            <div class="stock-code-row mono">${q.symbol.toUpperCase()}</div>
+            <div class="stock-code-row mono">${esc(q.symbol.toUpperCase())}</div>
           </div>
         </td>
         <td class="num ${cls}"><strong>${fmtNum(q.price)}</strong></td>
@@ -1587,15 +1609,15 @@ function renderHoldings(totalAssets) {
         <td class="num muted">未持仓</td>
         <td class="num muted">--</td>
         <td>${renderSignalCell(sym)}</td>
-        <td class="num muted">${rsiVal} / ${volRatio}</td>
+        <td class="num muted">${esc(rsiVal)} / ${esc(volRatio)}</td>
         <td>${spark}</td>
         <td class="actions-col">
-          <button class="btn btn-ghost btn-xs" data-action="watch-top" data-symbol="${sym}" title="置顶" ${isFirst ? 'disabled' : ''}>置顶</button>
-          <button class="btn btn-ghost btn-xs" data-action="watch-up" data-symbol="${sym}" title="上移一位" ${isFirst ? 'disabled' : ''}>↑</button>
-          <button class="btn btn-ghost btn-xs" data-action="watch-down" data-symbol="${sym}" title="下移一位" ${isLast ? 'disabled' : ''}>↓</button>
-          <button class="btn btn-ghost btn-xs" data-action="watch-bottom" data-symbol="${sym}" title="置底" ${isLast ? 'disabled' : ''}>置底</button>
-          <button class="btn btn-ghost btn-xs" data-action="trade" data-symbol="${sym}">买</button>
-          <button class="btn btn-danger-ghost btn-xs" data-action="remove-watch" data-symbol="${sym}">删</button>
+          <button class="btn btn-ghost btn-xs" data-action="watch-top" data-symbol="${esc(sym)}" title="置顶" ${isFirst ? 'disabled' : ''}>置顶</button>
+          <button class="btn btn-ghost btn-xs" data-action="watch-up" data-symbol="${esc(sym)}" title="上移一位" ${isFirst ? 'disabled' : ''}>↑</button>
+          <button class="btn btn-ghost btn-xs" data-action="watch-down" data-symbol="${esc(sym)}" title="下移一位" ${isLast ? 'disabled' : ''}>↓</button>
+          <button class="btn btn-ghost btn-xs" data-action="watch-bottom" data-symbol="${esc(sym)}" title="置底" ${isLast ? 'disabled' : ''}>置底</button>
+          <button class="btn btn-ghost btn-xs" data-action="trade" data-symbol="${esc(sym)}">买</button>
+          <button class="btn btn-danger-ghost btn-xs" data-action="remove-watch" data-symbol="${esc(sym)}">删</button>
         </td>
       </tr>
     `;
@@ -1624,7 +1646,7 @@ function renderTrades() {
       const chipsHtml = tSum.records.slice(0, 6).map(r => {
         const cls = r.pnl >= 0 ? 'up-text' : 'down-text';
         const dSign = r.diffPerShare >= 0 ? '+' : '';
-        return `<span class="t-chip mono">${r.date.slice(5)} ${r.name} ${r.matched}股 (${dSign}${r.diffPerShare.toFixed(2)}) <strong class="${cls}">${fmtMoney(r.pnl, true)}</strong></span>`;
+        return `<span class="t-chip mono">${esc(r.date.slice(5))} ${esc(r.name)} ${esc(r.matched)}股 (${dSign}${r.diffPerShare.toFixed(2)}) <strong class="${cls}">${fmtMoney(r.pnl, true)}</strong></span>`;
       }).join('');
       tBox.innerHTML = `
         <div class="t-profit-head">
@@ -1654,16 +1676,16 @@ function renderTrades() {
     const isBuy = t.side === 'BUY';
     return `
       <tr>
-        <td class="mono muted">${t.time}</td>
+        <td class="mono muted">${esc(t.time)}</td>
         <td><span class="pct-pill ${isBuy ? 'up' : 'down'}">${isBuy ? '买入' : '卖出'}</span></td>
-        <td><span class="stock-link" data-kline-symbol="${t.symbol}" data-kline-name="${t.name}" title="点击查看行情与K线"><strong>${t.name}</strong> <span class="mono muted">${t.symbol.toUpperCase()}</span></span></td>
+        <td><span class="stock-link" data-kline-symbol="${esc(t.symbol)}" data-kline-name="${esc(t.name)}" title="点击查看行情与K线"><strong>${esc(t.name)}</strong> <span class="mono muted">${esc(String(t.symbol || '').toUpperCase())}</span></span></td>
         <td class="num">${fmtNum(t.price)}</td>
         <td class="num">${Number(t.shares).toLocaleString('zh-CN')}</td>
         <td class="num">${fmtMoney(t.amount)}</td>
-        <td class="muted">${t.note || '-'}</td>
+        <td class="muted">${esc(t.note || '-')}</td>
         <td class="num">
-          <button class="btn btn-xs btn-ghost trade-edit-btn" data-trade-id="${t.id}">编辑</button>
-          <button class="btn btn-xs btn-ghost trade-del-btn" data-trade-id="${t.id}" style="color:#f87171;">删除</button>
+          <button class="btn btn-xs btn-ghost trade-edit-btn" data-trade-id="${esc(t.id)}">编辑</button>
+          <button class="btn btn-xs btn-ghost trade-del-btn" data-trade-id="${esc(t.id)}" style="color:#f87171;">删除</button>
         </td>
       </tr>
     `;
@@ -1720,7 +1742,7 @@ function renderAllocation(marketValue, cash, totalAssets) {
     const pct = ((s.value / totalAssets) * 100).toFixed(1);
     return `
       <li class="legend-item">
-        <span class="legend-left ${s.symbol ? 'stock-link' : ''}" ${s.symbol ? `data-kline-symbol="${s.symbol}" data-kline-name="${s.label}" title="点击查看行情与K线"` : ''}><span class="legend-dot" style="background:${s.color}"></span>${s.label}</span>
+        <span class="legend-left ${s.symbol ? 'stock-link' : ''}" ${s.symbol ? `data-kline-symbol="${esc(s.symbol)}" data-kline-name="${esc(s.label)}" title="点击查看行情与K线"` : ''}><span class="legend-dot" style="background:${s.color}"></span>${esc(s.label)}</span>
         <span class="mono">${pct}%${state.showTotalMarketValue ? ` · ${fmtMoney(s.value)}` : ''}</span>
       </li>
     `;
@@ -1737,7 +1759,7 @@ function renderAlerts() {
   selectEl.innerHTML = symbols.map(sym => {
     const q = state.quotes[sym];
     const name = q ? q.name : sym;
-    return `<option value="${sym}">${name} (${sym.toUpperCase()})</option>`;
+    return `<option value="${esc(sym)}">${esc(name)} (${esc(sym.toUpperCase())})</option>`;
   }).join('');
   if (currentVal && symbols.includes(currentVal)) selectEl.value = currentVal;
 
@@ -1758,12 +1780,12 @@ function renderAlerts() {
       return `
         <li class="alert-item ${a.triggeredAt ? 'triggered' : ''}">
           <div>
-            <div><strong>${name}</strong> <span class="muted">${formatRuleLabel(a)}</span></div>
-            <div class="muted">${statusText}</div>
+            <div><strong>${esc(name)}</strong> <span class="muted">${esc(formatRuleLabel(a))}</span></div>
+            <div class="muted">${esc(statusText)}</div>
           </div>
           <div class="btn-row">
-            ${a.triggeredAt ? `<button class="btn btn-ghost btn-sm" data-action="reset-alert" data-id="${a.id}">重设</button>` : ''}
-            <button class="btn btn-danger-ghost btn-sm" data-action="delete-alert" data-id="${a.id}">删</button>
+            ${a.triggeredAt ? `<button class="btn btn-ghost btn-sm" data-action="reset-alert" data-id="${esc(a.id)}">重设</button>` : ''}
+            <button class="btn btn-danger-ghost btn-sm" data-action="delete-alert" data-id="${esc(a.id)}">删</button>
           </div>
         </li>
       `;
@@ -1791,17 +1813,17 @@ function renderAlerts() {
         const name = q ? q.name : ds.name;
         const lockBadge = ds.breakevenLocked ? `<span class="badge badge-live" style="margin-left:6px;">已锁盈保本</span>` : '';
         const statusTxt = ds.triggeredAt
-          ? `已触发 ${ds.triggeredDate ? ds.triggeredDate + ' ' : ''}${ds.triggeredAt} (线 ¥${fmtNum(ds.stopPrice)})`
+          ? `已触发 ${esc(ds.triggeredDate ? ds.triggeredDate + ' ' : '')}${esc(ds.triggeredAt)} (线 ¥${fmtNum(ds.stopPrice)})`
           : `动态止损 <strong>¥${fmtNum(ds.stopPrice)}</strong> · 动态止盈 <strong>¥${fmtNum(ds.targetPrice)}</strong> · 峰值 ¥${fmtNum(ds.peakPrice)}`;
         return `
           <li class="alert-item ${ds.triggeredAt ? 'triggered' : ''}">
             <div>
-              <div><strong>${name}</strong> <span class="muted">止盈+${ds.takeProfitStepPct}% / 止损-${ds.trailDrawdownPct}%</span>${lockBadge}</div>
+              <div><strong>${esc(name)}</strong> <span class="muted">止盈+${esc(ds.takeProfitStepPct)}% / 止损-${esc(ds.trailDrawdownPct)}%</span>${lockBadge}</div>
               <div class="muted mono" style="font-size:11.5px;">${statusTxt}</div>
             </div>
             <div class="btn-row">
-              ${ds.triggeredAt ? `<button class="btn btn-ghost btn-sm" data-action="reset-ds" data-id="${ds.id}">重设</button>` : ''}
-              <button class="btn btn-danger-ghost btn-sm" data-action="delete-ds" data-id="${ds.id}">删</button>
+              ${ds.triggeredAt ? `<button class="btn btn-ghost btn-sm" data-action="reset-ds" data-id="${esc(ds.id)}">重设</button>` : ''}
+              <button class="btn btn-danger-ghost btn-sm" data-action="delete-ds" data-id="${esc(ds.id)}">删</button>
             </div>
           </li>
         `;
@@ -1816,8 +1838,8 @@ function renderAlerts() {
   } else {
     histList.innerHTML = hist.map(h => `
       <li class="alert-history-item">
-        <div><strong>${h.name} (${h.code})</strong> · <span class="mono">${h.time}</span></div>
-        <div class="muted">${h.rule} → 现价 ¥${fmtNum(h.price)} (${fmtPct(h.changePct)})</div>
+        <div><strong>${esc(h.name)} (${esc(h.code)})</strong> · <span class="mono">${esc(h.time)}</span></div>
+        <div class="muted">${esc(h.rule)} → 现价 ¥${fmtNum(h.price)} (${fmtPct(h.changePct)})</div>
       </li>
     `).join('');
   }
@@ -1828,7 +1850,7 @@ function renderPortfolioSelector() {
   const list = state.portfolio.portfolios || [];
   if (!select) return;
   select.innerHTML = list.map(p =>
-    `<option value="${p.id}" ${p.id === state.portfolio.activePortfolioId ? 'selected' : ''}>${p.name} (${p.holdingsCount ?? (p.holdings || []).length})</option>`
+    `<option value="${esc(p.id)}" ${p.id === state.portfolio.activePortfolioId ? 'selected' : ''}>${esc(p.name)} (${esc(p.holdingsCount ?? (p.holdings || []).length)})</option>`
   ).join('');
 
   const manageList = document.getElementById('portfolio-manage-list');
@@ -1838,13 +1860,13 @@ function renderPortfolioSelector() {
       return `
         <li class="alert-item">
           <div>
-            <strong>${p.name}</strong> ${isAct ? '<span class="badge badge-info">当前</span>' : ''}
+            <strong>${esc(p.name)}</strong> ${isAct ? '<span class="badge badge-info">当前</span>' : ''}
             <div class="muted">现金 ${fmtMoney(p.cash)} · 持仓 ${(p.holdings || []).length} 只</div>
           </div>
           <div class="btn-row">
-            ${!isAct ? `<button class="btn btn-ghost btn-xs pf-act-btn" data-id="${p.id}">切换</button>` : ''}
-            <button class="btn btn-ghost btn-xs pf-ren-btn" data-id="${p.id}" data-name="${p.name}">改名</button>
-            ${list.length > 1 ? `<button class="btn btn-danger-ghost btn-xs pf-del-btn" data-id="${p.id}">删</button>` : ''}
+            ${!isAct ? `<button class="btn btn-ghost btn-xs pf-act-btn" data-id="${esc(p.id)}">切换</button>` : ''}
+            <button class="btn btn-ghost btn-xs pf-ren-btn" data-id="${esc(p.id)}" data-name="${esc(p.name)}">改名</button>
+            ${list.length > 1 ? `<button class="btn btn-danger-ghost btn-xs pf-del-btn" data-id="${esc(p.id)}">删</button>` : ''}
           </div>
         </li>
       `;
@@ -1892,13 +1914,13 @@ function renderHoldingsRiskTicker() {
   el.innerHTML = `
     <div class="risk-ticker-left">
       <span class="risk-ticker-tag">🛡️ 持仓风控${items.length > 1 ? ` ${riskTickerIdx + 1}/${items.length}` : ''}</span>
-      <span class="risk-ticker-stock" data-kline-symbol="${h.symbol}" data-kline-name="${q?.name || h.name}" title="点击查看K线与VSA/BOLL风控图">
-        <span>${q?.name || h.name}</span>
-        <span class="mono muted">${h.symbol.toUpperCase()}</span>
-        ${priceStr ? `<span class="mono ${dirClass(q.changePct)}">${priceStr}</span>` : ''}
+      <span class="risk-ticker-stock" data-kline-symbol="${esc(h.symbol)}" data-kline-name="${esc(q?.name || h.name)}" title="点击查看K线与VSA/BOLL风控图">
+        <span>${esc(q?.name || h.name)}</span>
+        <span class="mono muted">${esc(h.symbol.toUpperCase())}</span>
+        ${priceStr ? `<span class="mono ${dirClass(q.changePct)}">${esc(priceStr)}</span>` : ''}
       </span>
-      <span class="risk-ticker-status ${lvl}">${statusLabel}</span>
-      <span class="risk-ticker-detail mono">${rsiStr} · ${volStr} · ${reasonStr}</span>
+      <span class="risk-ticker-status ${esc(lvl)}">${esc(statusLabel)}</span>
+      <span class="risk-ticker-detail mono">${esc(rsiStr)} · ${esc(volStr)} · ${esc(reasonStr)}</span>
     </div>
     <div class="risk-ticker-actions">
       ${items.length > 1 ? `
@@ -2390,9 +2412,9 @@ function bindEvents() {
           tradeDropdown.innerHTML = `<div class="search-item muted">未找到匹配的股票（支持代码/名称/拼音首字母）</div>`;
         } else {
           tradeDropdown.innerHTML = results.map(r => `
-            <div class="search-item" data-trade-pick="${r.symbol}" data-code="${r.code}" data-name="${r.name}">
-              <div><strong>${r.name}</strong> <span class="mono muted">${r.code}</span></div>
-              <span class="badge-board">${r.board}</span>
+            <div class="search-item" data-trade-pick="${esc(r.symbol)}" data-code="${esc(r.code)}" data-name="${esc(r.name)}">
+              <div><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.code)}</span></div>
+              <span class="badge-board">${esc(r.board)}</span>
             </div>
           `).join('');
         }
@@ -2400,7 +2422,7 @@ function bindEvents() {
       } catch (err) {
         if (seq !== tradeSearchSeq || tradeSymbolInput.value.trim() !== raw) return;
         if (tradeDropdown) {
-          tradeDropdown.innerHTML = `<div class="search-item muted">搜索失败 (${err?.message || '请求异常'})</div>`;
+          tradeDropdown.innerHTML = `<div class="search-item muted">搜索失败 (${esc(err?.message || '请求异常')})</div>`;
           tradeDropdown.classList.remove('hidden');
         }
       }
@@ -2778,16 +2800,16 @@ function bindEvents() {
           dropdown.innerHTML = `<div class="search-item muted">未找到匹配的 A 股代码或名称</div>`;
         } else {
           dropdown.innerHTML = results.map(r => `
-            <div class="search-item" data-pick-symbol="${r.symbol}">
-              <div><strong>${r.name}</strong> <span class="mono muted">${r.code}</span></div>
-              <span class="badge-board">${r.board}</span>
+            <div class="search-item" data-pick-symbol="${esc(r.symbol)}">
+              <div><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.code)}</span></div>
+              <span class="badge-board">${esc(r.board)}</span>
             </div>
           `).join('');
         }
         dropdown.classList.remove('hidden');
       } catch (err) {
         if (seq !== watchlistSearchSeq || searchInput.value.trim() !== q) return;
-        dropdown.innerHTML = `<div class="search-item muted">搜索失败 (${err?.message || '请求异常'})</div>`;
+        dropdown.innerHTML = `<div class="search-item muted">搜索失败 (${esc(err?.message || '请求异常')})</div>`;
         dropdown.classList.remove('hidden');
       }
     }, 180);
@@ -2884,9 +2906,9 @@ function bindEvents() {
           editDropdown.innerHTML = `<div class="search-item muted">未找到匹配的股票（支持代码/名称/拼音首字母）</div>`;
         } else {
           editDropdown.innerHTML = results.map(r => `
-            <div class="search-item" data-edit-pick="${r.symbol}" data-code="${r.code}" data-name="${r.name}">
-              <div><strong>${r.name}</strong> <span class="mono muted">${r.code}</span></div>
-              <span class="badge-board">${r.board}</span>
+            <div class="search-item" data-edit-pick="${esc(r.symbol)}" data-code="${esc(r.code)}" data-name="${esc(r.name)}">
+              <div><strong>${esc(r.name)}</strong> <span class="mono muted">${esc(r.code)}</span></div>
+              <span class="badge-board">${esc(r.board)}</span>
             </div>
           `).join('');
         }
@@ -2894,7 +2916,7 @@ function bindEvents() {
       } catch (err) {
         if (seq !== editHoldingSearchSeq || editSymInput.value.trim() !== raw) return;
         if (editDropdown) {
-          editDropdown.innerHTML = `<div class="search-item muted">搜索失败 (${err?.message || '请求异常'})</div>`;
+          editDropdown.innerHTML = `<div class="search-item muted">搜索失败 (${esc(err?.message || '请求异常')})</div>`;
           editDropdown.classList.remove('hidden');
         }
       }
@@ -3253,9 +3275,9 @@ function bindEvents() {
           return;
         }
         ovCustomDd.innerHTML = items.map(s => `
-          <div class="search-item" data-ov-sym="${s.symbol}" data-ov-name="${s.name}">
-            <div><strong>${s.name}</strong> <span class="mono muted">${s.code}</span></div>
-            <span class="board-badge">${s.board}</span>
+          <div class="search-item" data-ov-sym="${esc(s.symbol)}" data-ov-name="${esc(s.name)}">
+            <div><strong>${esc(s.name)}</strong> <span class="mono muted">${esc(s.code)}</span></div>
+            <span class="board-badge">${esc(s.board)}</span>
           </div>
         `).join('');
         ovCustomDd.classList.remove('hidden');
@@ -3502,10 +3524,10 @@ function bindEvents() {
     if (!ul) return;
     ul.innerHTML = order.map((key, idx) => `
       <li class="alert-item" style="padding:6px 8px;">
-        <span style="font-size:12px;"><strong>${idx + 1}.</strong> ${PROVIDER_LABELS[key] || key}</span>
+        <span style="font-size:12px;"><strong>${idx + 1}.</strong> ${esc(PROVIDER_LABELS[key] || key)}</span>
         <div class="btn-row">
-          <button type="button" class="btn btn-ghost btn-xs ds-move-btn" data-kind="${kind}" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
-          <button type="button" class="btn btn-ghost btn-xs ds-move-btn" data-kind="${kind}" data-idx="${idx}" data-dir="1" ${idx === order.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn btn-ghost btn-xs ds-move-btn" data-kind="${esc(kind)}" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn btn-ghost btn-xs ds-move-btn" data-kind="${esc(kind)}" data-idx="${idx}" data-dir="1" ${idx === order.length - 1 ? 'disabled' : ''}>↓</button>
         </div>
       </li>
     `).join('');
@@ -3536,7 +3558,7 @@ function bindEvents() {
         ? `已配置 (${cfg.tushareTokenMasked})，留空不改`
         : '可选：输入 Tushare Pro Token';
 
-      const pill = (ok, label) => `<span class="badge ${ok ? 'badge-live' : 'badge-neutral'}">${label}</span>`;
+      const pill = (ok, label) => `<span class="badge ${ok ? 'badge-live' : 'badge-neutral'}">${esc(label)}</span>`;
       healthBox.innerHTML = `
         <div class="digest-mini-card"><div class="muted" style="font-size:11px;">直连腾讯</div><div>${pill(h.directTencent?.ok, h.directTencent?.ok ? `在线 (${h.directTencent.latencyMs}ms)` : '不可达')}</div></div>
         <div class="digest-mini-card"><div class="muted" style="font-size:11px;">直连新浪</div><div>${pill(h.directSina?.ok, h.directSina?.ok ? `在线 (${h.directSina.latencyMs}ms)` : '不可达')}</div></div>
@@ -3546,7 +3568,7 @@ function bindEvents() {
         <div class="digest-mini-card"><div class="muted" style="font-size:11px;">Tushare Token</div><div>${pill(h.tushareConfigured, h.tushareConfigured ? '已配置' : '未配置')}</div></div>
       `;
     } catch (err) {
-      healthBox.innerHTML = `<div class="muted">检测失败: ${err.message}</div>`;
+      healthBox.innerHTML = `<div class="muted">检测失败: ${esc(err?.message || '请求异常')}</div>`;
     }
   }
 
@@ -3762,9 +3784,9 @@ function renderOrderbookPanel(panel, data) {
         const tDisp = isAmt ? fmtAmt((t.price || 0) * (t.vol || 0) * 100) : t.vol;
         return `
           <div class="ob-tick-row mono">
-            <span class="muted">${t.time}</span>
+            <span class="muted">${esc(t.time)}</span>
             <span class="${pCls(t.price)}">${t.price.toFixed(2)}</span>
-            <span class="${sCls}">${tDisp} ${t.side}</span>
+            <span class="${sCls}">${tDisp} ${esc(t.side)}</span>
           </div>
         `;
       }).join('')
@@ -3776,7 +3798,7 @@ function renderOrderbookPanel(panel, data) {
     ? `
     <div class="ob-section-head" style="margin-top:8px;">
       <span>预估全天 / 放缩量</span>
-      <span class="mono ${vfCls}">${vf.status}${vf.paceRatio !== null ? ` ${vf.paceRatio.toFixed(2)}x (${vfSign}${vf.pacePct}%)` : ''}</span>
+      <span class="mono ${vfCls}">${esc(vf.status)}${vf.paceRatio !== null ? ` ${vf.paceRatio.toFixed(2)}x (${vfSign}${vf.pacePct}%)` : ''}</span>
     </div>
     <div class="muted mono" style="font-size:11px;padding:3px 0 2px;display:flex;justify-content:space-between;">
       <span>预估 ${vf.projectedAmountYi.toFixed(2)}亿 (${(vf.projectedVol / 10000).toFixed(1)}万手)</span>
@@ -3850,8 +3872,8 @@ function renderOrderbookPanel(panel, data) {
           const turnTxt = p.turnoverRate !== null && p.turnoverRate !== undefined ? `${Number(p.turnoverRate).toFixed(1)}%` : '--';
           const isCur = p.symbol === curSym;
           return `
-            <div class="ob-peer-row ${isCur ? 'current' : ''}" data-peer-sym="${p.symbol}" data-peer-name="${p.name}" title="点击切换至 ${p.name}">
-              <span class="ob-peer-name">${p.name}</span>
+            <div class="ob-peer-row ${isCur ? 'current' : ''}" data-peer-sym="${esc(p.symbol)}" data-peer-name="${esc(p.name)}" title="点击切换至 ${esc(p.name)}">
+              <span class="ob-peer-name">${esc(p.name)}</span>
               <span class="mono ${chgCls}">${Number(p.price).toFixed(p.price < 10 ? 3 : 2)}</span>
               <span class="mono ${chgCls}">${chgSign}${Number(p.changePct).toFixed(2)}%</span>
               <span class="mono ${spdCls}">${spdTxt}</span>
@@ -3865,8 +3887,8 @@ function renderOrderbookPanel(panel, data) {
     panel.innerHTML = `
       ${tabBarHtml}
       <div class="ob-section-head">
-        <span>${sp?.sectorName ? `${sp.sectorName} (${sp.totalCount || peers.length})` : '所属板块'}</span>
-        <span class="muted mono" style="font-size:10px;">${data?.time || '--'}</span>
+        <span>${sp?.sectorName ? `${esc(sp.sectorName)} (${esc(sp.totalCount || peers.length)})` : '所属板块'}</span>
+        <span class="muted mono" style="font-size:10px;">${esc(data?.time || '--')}</span>
       </div>
       <div class="ob-peer-head muted">
         <span>股票</span>
@@ -3940,7 +3962,7 @@ function renderOrderbookPanel(panel, data) {
     ${vfBlock}
     <div class="ob-section-head" style="margin-top:8px;">
       <span>实时成交明细</span>
-      <span class="muted mono">${data.time || '--'}</span>
+      <span class="muted mono">${esc(data.time || '--')}</span>
     </div>
     <div class="ob-ticks">${ticksHtml}</div>
   `;
@@ -4007,7 +4029,7 @@ async function fetchAndRenderOrderbook(symbol) {
     renderOrderbookPanel(panel, data);
   } catch (err) {
     if (isStale()) return;
-    panel.innerHTML = `<div class="muted" style="font-size:12px;padding:12px;">盘口加载失败 (${err?.message || '请求异常'})</div>`;
+    panel.innerHTML = `<div class="muted" style="font-size:12px;padding:12px;">盘口加载失败 (${esc(err?.message || '请求异常')})</div>`;
   }
 }
 
@@ -4027,13 +4049,13 @@ function renderQuoteStockSidebar() {
     const cls = hasPrice ? dirClass(q.changePct) : 'muted';
     const activeCls = state.klineModalSymbol === sym ? 'active' : '';
     return `
-      <div class="quote-stock-item ${activeCls}" data-quote-sym="${sym}" data-quote-name="${name}">
+      <div class="quote-stock-item ${activeCls}" data-quote-sym="${esc(sym)}" data-quote-name="${esc(name)}">
         <div class="quote-stock-left">
           <div class="quote-stock-name">
             ${isHeld ? '<span class="holding-pin-badge">持</span>' : ''}
-            <span>${name}</span>
+            <span>${esc(name)}</span>
           </div>
-          <div class="quote-stock-code mono">${sym.slice(2).toUpperCase()}</div>
+          <div class="quote-stock-code mono">${esc(sym.slice(2).toUpperCase())}</div>
         </div>
         <div class="quote-stock-right mono ${cls}">
           <div><strong>${hasPrice ? fmtNum(q.price) : '--'}</strong></div>
@@ -4242,15 +4264,15 @@ async function loadAndRenderKlineModal(symbol, period) {
     rerenderCurrentChartPro();
 
     document.getElementById('kline-signal-details').innerHTML = `
-      <div class="ind-card"><div class="ind-label">MA5 / MA10 / MA20</div><div class="ind-val mono">${ind.ma5 ?? '--'} / ${ind.ma10 ?? '--'} / ${ind.ma20 ?? '--'}</div></div>
-      <div class="ind-card"><div class="ind-label">RSI (6 / 14)</div><div class="ind-val mono">${ind.rsi6 ?? '--'} / ${ind.rsi14 ?? ind.rsi12 ?? '--'}</div></div>
-      <div class="ind-card"><div class="ind-label">MACD (DIF / DEA)</div><div class="ind-val mono">${ind.macdDif ?? '--'} / ${ind.macdDea ?? '--'}</div></div>
-      <div class="ind-card"><div class="ind-label">量比 / 布林中轨</div><div class="ind-val mono">${ind.volRatio ?? '--'} / ${ind.bollMid ?? '--'}</div></div>
-      <div class="ind-card"><div class="ind-label">日内 VWAP / 偏离</div><div class="ind-val mono">${ind.vwap ?? '--'} (${ind.vwapDevPct !== null && ind.vwapDevPct !== undefined ? (ind.vwapDevPct >= 0 ? '+' : '') + ind.vwapDevPct + '%' : '--'})</div></div>
-      <div class="ind-card"><div class="ind-label">达瓦斯箱体 (位置)</div><div class="ind-val mono">${ind.boxLow ?? '--'}~${ind.boxHigh ?? '--'} (${ind.boxPos ?? '--'}%)</div></div>
-      <div class="ind-card"><div class="ind-label">Tick资金流向 / 委比</div><div class="ind-val mono">${ind.tickFlowRatio !== null && ind.tickFlowRatio !== undefined ? Math.round(ind.tickFlowRatio * 100) + '%' : '--'} / ${ind.orderImbalance ?? '--'}</div></div>
+      <div class="ind-card"><div class="ind-label">MA5 / MA10 / MA20</div><div class="ind-val mono">${esc(ind.ma5 ?? '--')} / ${esc(ind.ma10 ?? '--')} / ${esc(ind.ma20 ?? '--')}</div></div>
+      <div class="ind-card"><div class="ind-label">RSI (6 / 14)</div><div class="ind-val mono">${esc(ind.rsi6 ?? '--')} / ${esc(ind.rsi14 ?? ind.rsi12 ?? '--')}</div></div>
+      <div class="ind-card"><div class="ind-label">MACD (DIF / DEA)</div><div class="ind-val mono">${esc(ind.macdDif ?? '--')} / ${esc(ind.macdDea ?? '--')}</div></div>
+      <div class="ind-card"><div class="ind-label">量比 / 布林中轨</div><div class="ind-val mono">${esc(ind.volRatio ?? '--')} / ${esc(ind.bollMid ?? '--')}</div></div>
+      <div class="ind-card"><div class="ind-label">日内 VWAP / 偏离</div><div class="ind-val mono">${esc(ind.vwap ?? '--')} (${ind.vwapDevPct !== null && ind.vwapDevPct !== undefined ? (ind.vwapDevPct >= 0 ? '+' : '') + esc(ind.vwapDevPct) + '%' : '--'})</div></div>
+      <div class="ind-card"><div class="ind-label">达瓦斯箱体 (位置)</div><div class="ind-val mono">${esc(ind.boxLow ?? '--')}~${esc(ind.boxHigh ?? '--')} (${esc(ind.boxPos ?? '--')}%)</div></div>
+      <div class="ind-card"><div class="ind-label">Tick资金流向 / 委比</div><div class="ind-val mono">${ind.tickFlowRatio !== null && ind.tickFlowRatio !== undefined ? Math.round(ind.tickFlowRatio * 100) + '%' : '--'} / ${esc(ind.orderImbalance ?? '--')}</div></div>
       <div class="ind-card"><div class="ind-label">盘口结构</div><div class="ind-val">${ind.marketMakerSymmetric ? '做市商双边报价' : '常规撮合盘口'}</div></div>
-      <div class="ind-card"><div class="ind-label">量价风控 (VSA/BOLL)</div><div class="ind-val" title="${ind.riskAlert?.detail || '量价与布林带结构正常'}">${ind.riskAlert?.label || '🟢 正常'}</div></div>
+      <div class="ind-card"><div class="ind-label">量价风控 (VSA/BOLL)</div><div class="ind-val" title="${esc(ind.riskAlert?.detail || '量价与布林带结构正常')}">${esc(ind.riskAlert?.label || '🟢 正常')}</div></div>
     `;
   } catch (err) {
     if (isStale()) return;
@@ -4261,7 +4283,7 @@ async function loadAndRenderKlineModal(symbol, period) {
     const errMsg = err?.message || '请求失败';
     document.getElementById('kline-modal-sub').textContent = `K 线加载失败：${errMsg}`;
     const box = document.getElementById('kline-chart-container');
-    if (box) box.innerHTML = `<div class="empty-state">K 线加载失败 (${errMsg})</div>`;
+    if (box) box.innerHTML = `<div class="empty-state">K 线加载失败 (${esc(errMsg)})</div>`;
   }
 }
 
@@ -4365,9 +4387,9 @@ function renderCandlestickSvg(bars, analysis) {
   const firstT = String(bars[0]?.time || '').slice(5, 16);
   const midT = String(bars[Math.floor(bars.length / 2)]?.time || '').slice(5, 16);
   const lastT = String(bars[bars.length - 1]?.time || '').slice(5, 16);
-  svg += `<text x="${padL}" y="${h - 4}" fill="#64748b" font-size="9" class="mono">${firstT}</text>`;
-  svg += `<text x="${(padL + w - padR) / 2}" y="${h - 4}" text-anchor="middle" fill="#64748b" font-size="9" class="mono">${midT}</text>`;
-  svg += `<text x="${w - padR}" y="${h - 4}" text-anchor="end" fill="#64748b" font-size="9" class="mono">${lastT}</text>`;
+  svg += `<text x="${padL}" y="${h - 4}" fill="#64748b" font-size="9" class="mono">${esc(firstT)}</text>`;
+  svg += `<text x="${(padL + w - padR) / 2}" y="${h - 4}" text-anchor="middle" fill="#64748b" font-size="9" class="mono">${esc(midT)}</text>`;
+  svg += `<text x="${w - padR}" y="${h - 4}" text-anchor="end" fill="#64748b" font-size="9" class="mono">${esc(lastT)}</text>`;
 
   // MA5 & MA10 polylines
   const drawLine = (arr, color) => {
