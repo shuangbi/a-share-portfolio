@@ -134,10 +134,20 @@ function calcRSI(closes, period = 6) {
   return out;
 }
 
+function isFiniteNum(v) {
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
+function fmtNum(v, digits = 2, fallback = '—') {
+  return isFiniteNum(v) ? Number(v).toFixed(digits) : fallback;
+}
+
 function fmtVol(v) {
-  if (v >= 1e8) return `${(v / 1e8).toFixed(2)}亿`;
-  if (v >= 1e4) return `${(v / 1e4).toFixed(1)}万`;
-  return String(Math.round(v));
+  if (!isFiniteNum(v)) return '—';
+  const n = Number(v);
+  if (n >= 1e8) return `${(n / 1e8).toFixed(2)}亿`;
+  if (n >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+  return String(Math.round(n));
 }
 
 function esc(s) {
@@ -282,7 +292,7 @@ function buildTradeHudBadges(list, dec) {
   if (!list || !list.length) return '';
   return list.map(t => {
     const col = t.isFirst ? '#fbbf24' : t.side === 'BUY' ? '#f87171' : '#34d399';
-    return `<span style="color:${col};font-weight:700;">[${esc(t.tag)} ¥${Number(t.price).toFixed(dec)} × ${t.shares}股]</span>`;
+    return `<span style="color:${col};font-weight:700;">[${esc(t.tag)} ¥${fmtNum(t.price, dec)} × ${t.shares ?? '—'}股]</span>`;
   }).join(' ');
 }
 
@@ -294,7 +304,7 @@ function updateCrosshairTradeTip(tipEl, list, cx, cy, bounds, dec) {
     return;
   }
   const { padL, padR, padT, priceBottom, w } = bounds;
-  const lines = list.map(t => `${t.tag} ¥${Number(t.price).toFixed(dec)} · ${t.shares}股`);
+  const lines = list.map(t => `${t.tag} ¥${fmtNum(t.price, dec)} · ${t.shares ?? '—'}股`);
   const maxLen = Math.max(...lines.map(s => s.length));
   const bw = Math.max(108, maxLen * 7.2 + 16);
   const bh = lines.length * 16 + 10;
@@ -435,13 +445,14 @@ export function renderIntradayChartPro(container, data, options = {}) {
   svg += `</svg>`;
 
   const lastPt = points[n - 1];
-  const lastChg = Number.isFinite(lastPt.changePct) ? lastPt.changePct : (prevClose > 0 ? ((lastPt.price - prevClose) / prevClose) * 100 : 0);
+  const lastChg = isFiniteNum(lastPt.changePct) ? Number(lastPt.changePct) : (prevClose > 0 && isFiniteNum(lastPt.price) ? ((Number(lastPt.price) - prevClose) / prevClose) * 100 : null);
+  const lastTimeStr = String(lastPt.time || '').slice(-5) || '—';
   const hudHtml = `
     <div id="chart-pro-hud" class="chart-hud mono">
-      <span>分时 ${esc(String(lastPt.time).slice(-5))}</span>
-      <span>现价 <strong>${Number(lastPt.price || 0).toFixed(dec)}</strong></span>
-      <span class="${lastChg >= 0 ? 'up-text' : 'down-text'}">${lastChg >= 0 ? '+' : ''}${lastChg.toFixed(2)}%</span>
-      <span style="color:#f59e0b;">均价 ${Number(lastPt.avgPrice || lastPt.price || 0).toFixed(dec)}</span>
+      <span>分时 ${esc(lastTimeStr)}</span>
+      <span>现价 <strong>${fmtNum(lastPt.price, dec)}</strong></span>
+      <span class="${lastChg === null ? 'muted' : lastChg >= 0 ? 'up-text' : 'down-text'}">${lastChg !== null ? `${lastChg >= 0 ? '+' : ''}${lastChg.toFixed(2)}%` : '—'}</span>
+      <span style="color:#f59e0b;">均价 ${fmtNum(isFiniteNum(lastPt.avgPrice) ? lastPt.avgPrice : lastPt.price, dec)}</span>
       <span>量 ${fmtVol(lastPt.volume || 0)}</span>
       ${overlay ? `<span style="color:#f472b6;">叠加 ${esc(overlay.name)}</span>` : ''}
       ${buildTradeHudBadges(intraTradesByIdx.get(n - 1), dec)}
@@ -478,16 +489,18 @@ export function renderIntradayChartPro(container, data, options = {}) {
 
     let ovHtml = '';
     if (overlayByTime) {
-      const m = overlayByTime.get(String(pt.time).slice(-5)) || overlay.points[Math.min(idx, overlay.points.length - 1)];
+      const m = overlayByTime.get(String(pt.time || '').slice(-5)) || overlay.points[Math.min(idx, overlay.points.length - 1)];
       if (m) {
-        ovHtml = `<span style="color:#f472b6;">${esc(overlay.name)} ${m.changePct >= 0 ? '+' : ''}${Number(m.changePct).toFixed(2)}%</span>`;
+        const mPct = isFiniteNum(m.changePct) ? Number(m.changePct) : null;
+        ovHtml = `<span style="color:#f472b6;">${esc(overlay.name)} ${mPct !== null ? `${mPct >= 0 ? '+' : ''}${mPct.toFixed(2)}%` : '—'}</span>`;
       }
     }
+    const ptChg = isFiniteNum(pt.changePct) ? Number(pt.changePct) : null;
     hudEl.innerHTML = `
-      <span>分时 ${esc(String(pt.time).slice(-5))}</span>
-      <span>价 <strong>${pt.price.toFixed(dec)}</strong></span>
-      <span class="${pt.changePct >= 0 ? 'up-text' : 'down-text'}">${pt.changePct >= 0 ? '+' : ''}${pt.changePct.toFixed(2)}%</span>
-      <span style="color:#f59e0b;">均 ${(pt.avgPrice || pt.price).toFixed(dec)}</span>
+      <span>分时 ${esc(String(pt.time || '').slice(-5) || '—')}</span>
+      <span>价 <strong>${fmtNum(pt.price, dec)}</strong></span>
+      <span class="${ptChg === null ? 'muted' : ptChg >= 0 ? 'up-text' : 'down-text'}">${ptChg !== null ? `${ptChg >= 0 ? '+' : ''}${ptChg.toFixed(2)}%` : '—'}</span>
+      <span style="color:#f59e0b;">均 ${fmtNum(isFiniteNum(pt.avgPrice) ? pt.avgPrice : pt.price, dec)}</span>
       <span>量 ${fmtVol(pt.volume || 0)}</span>
       ${ovHtml}
       ${buildTradeHudBadges(tradesAtIdx, dec)}
@@ -675,10 +688,10 @@ export function renderKlineChartPro(container, bars, analysis, options = {}) {
     svg += drawLine(bMid, '#f59e0b', 1.3);
     svg += drawLine(bLow, '#a855f7', 1.2);
     const lastMid = bMid[n - 1];
-    if (lastMid !== null && lastMid !== undefined) {
-      const midY = Math.max(padT + 8, Math.min(priceBottom - 8, toY(lastMid)));
+    if (isFiniteNum(lastMid)) {
+      const midY = Math.max(padT + 8, Math.min(priceBottom - 8, toY(Number(lastMid))));
       svg += `<rect x="${w - padR + 2}" y="${(midY - 7).toFixed(1)}" width="${padR - 4}" height="14" rx="3" fill="rgba(245, 158, 11, 0.22)" stroke="#f59e0b" stroke-width="0.9"/>`;
-      svg += `<text x="${w - padR + 5}" y="${(midY + 3).toFixed(1)}" fill="#fbbf24" font-size="8.5" font-weight="700" class="mono">${lastMid.toFixed(dec)}</text>`;
+      svg += `<text x="${w - padR + 5}" y="${(midY + 3).toFixed(1)}" fill="#fbbf24" font-size="8.5" font-weight="700" class="mono">${fmtNum(lastMid, dec)}</text>`;
     }
   }
 
@@ -942,31 +955,35 @@ export function renderKlineChartPro(container, bars, analysis, options = {}) {
 
   const buildHud = idx => {
     const b = visBars[idx];
+    if (!b) return '';
     const prevC = idx > 0 ? visBars[idx - 1].close : b.open;
-    const chg = prevC > 0 ? ((b.close - prevC) / prevC) * 100 : 0;
+    const chg = isFiniteNum(prevC) && Number(prevC) > 0 && isFiniteNum(b.close)
+      ? ((Number(b.close) - Number(prevC)) / Number(prevC)) * 100
+      : null;
     const gIdx = startIdx + idx;
     let subTxt = '';
     if (subInd === 'MACD') {
-      subTxt = `DIF:${macd.dif[gIdx]?.toFixed(3)} DEA:${macd.dea[gIdx]?.toFixed(3)}`;
+      subTxt = `DIF:${fmtNum(macd.dif[gIdx], 3)} DEA:${fmtNum(macd.dea[gIdx], 3)}`;
     } else if (subInd === 'KDJ') {
-      subTxt = `K:${kdj.k[gIdx]?.toFixed(1)} D:${kdj.d[gIdx]?.toFixed(1)} J:${kdj.j[gIdx]?.toFixed(1)}`;
+      subTxt = `K:${fmtNum(kdj.k[gIdx], 1)} D:${fmtNum(kdj.d[gIdx], 1)} J:${fmtNum(kdj.j[gIdx], 1)}`;
     } else if (subInd === 'RSI') {
-      subTxt = `RSI6:${rsi6[gIdx]?.toFixed(1) ?? '--'} RSI14:${rsi14[gIdx]?.toFixed(1) ?? '--'} (OB:80 / OS:20)`;
+      subTxt = `RSI6:${fmtNum(rsi6[gIdx], 1)} RSI14:${fmtNum(rsi14[gIdx], 1)} (OB:80 / OS:20)`;
     }
-    const ovTxt = ovAligned?.[idx]
-      ? `<span style="color:#f472b6;">叠加 ${esc(overlay.name)} ${ovAligned[idx].ovPct >= 0 ? '+' : ''}${ovAligned[idx].ovPct.toFixed(2)}%</span>`
+    const ovPct = ovAligned?.[idx]?.ovPct;
+    const ovTxt = isFiniteNum(ovPct)
+      ? `<span style="color:#f472b6;">叠加 ${esc(overlay.name)} ${Number(ovPct) >= 0 ? '+' : ''}${fmtNum(ovPct)}%</span>`
       : '';
-    const bollTxt = mainInd === 'BOLL' && bMid[idx] !== null && bMid[idx] !== undefined
-      ? `<span>BOLL <span style="color:#38bdf8;">上:${bUp[idx]?.toFixed(dec) ?? '--'}</span> <span style="color:#f59e0b;font-weight:700;">中:${bMid[idx].toFixed(dec)}</span> <span style="color:#a855f7;">下:${bLow[idx]?.toFixed(dec) ?? '--'}</span></span>`
+    const bollTxt = mainInd === 'BOLL' && isFiniteNum(bMid[idx])
+      ? `<span>BOLL <span style="color:#38bdf8;">上:${fmtNum(bUp[idx], dec)}</span> <span style="color:#f59e0b;font-weight:700;">中:${fmtNum(bMid[idx], dec)}</span> <span style="color:#a855f7;">下:${fmtNum(bLow[idx], dec)}</span></span>`
       : '';
     const tdTxt = (showTd9 && td9)
       ? (td9.up[gIdx] > 0 ? `<span style="color:#34d399;">九转:高${td9.up[gIdx]}</span>` : td9.down[gIdx] > 0 ? `<span style="color:#f87171;">九转:低${td9.down[gIdx]}</span>` : '')
       : '';
     const tradeTxt = buildTradeHudBadges(klineTradesByVisIdx.get(idx), dec);
     return `
-      <span>${esc(fmtBarTime(b.time))}</span>
-      <span>开:${b.open.toFixed(dec)} 高:${b.high.toFixed(dec)} 低:${b.low.toFixed(dec)} 收:<strong>${b.close.toFixed(dec)}</strong></span>
-      <span class="${chg >= 0 ? 'up-text' : 'down-text'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>
+      <span>${esc(fmtBarTime(b.time) || '—')}</span>
+      <span>开:${fmtNum(b.open, dec)} 高:${fmtNum(b.high, dec)} 低:${fmtNum(b.low, dec)} 收:<strong>${fmtNum(b.close, dec)}</strong></span>
+      <span class="${chg === null ? 'muted' : chg >= 0 ? 'up-text' : 'down-text'}">${chg !== null ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '—'}</span>
       <span>量:${fmtVol(b.volume || 0)}</span>
       ${bollTxt}
       ${tdTxt}

@@ -1,18 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T15:10:00+08:00",
+  "updated_at": "2027-01-01T15:20:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "界面4已交付待劳拉审查（gemini/interface-xss-escape）",
-      "bubble": "界面4已交付待劳拉审查",
-      "progress_note": "在分支 gemini/interface-xss-escape 完成任务 #22【界面4】（审计 I08）：修改文件 public/app.js、status.json。1）新增统一 esc()（转义 & < > \" '，与 screenerDigest/sectorHeatmap/strategiesView/t0Trainer/macroMonitor/etfMonitor/limitUpView 等模块一致并补充单引号转义）。2）showToast 改为 DOM 创建 + textContent 渲染 title/message（取消 innerHTML），关闭按钮与重复计数徽章保持原有行为。3）对所有 HTML 与属性上下文（title/value/data-* 等）统一转义：数据源健康浮层 renderFeedHealthIndicator、顶部指数/中位数卡片 renderIndices、持仓/自选表格与信号/共振标签 renderHoldings、交易记录与做T收益条 renderTrades（含 note/name/symbol/time/id）、资产配置图例 renderAllocation、预警下拉/规则/动态止盈止损/触发历史 renderAlerts、组合选择器与管理列表 renderPortfolioSelector（含 option/strong/data-name/data-id）、持仓风控轮播条 renderHoldingsRiskTicker、4处搜索下拉与错误文案（交易/自选/编辑持仓/叠加对比）、数据源优先级与检测失败文案 renderOrderList/loadDatasourceModal、盘口/逐笔/预估量能/同板块列表 renderOrderbookPanel/fetchAndRenderOrderbook、行情侧栏 renderQuoteStockSidebar、K线指标卡/失败提示/时间轴 renderCandlestickSvg。严格未运行任何 shell/终端命令，未 commit/push，待劳拉做语法检查与无头浏览器验收。",
+      "status": "界面5已交付待劳拉审查（gemini/interface-empty-value-guards）",
+      "bubble": "界面5已交付待劳拉审查",
+      "progress_note": "在分支 gemini/interface-empty-value-guards 完成任务 #21【界面5】（G12/G14/S10）：改动 public/app.js、public/etfMonitor.js、public/limitUpView.js、public/macroMonitor.js、public/t0Trainer.js、public/strategiesView.js、public/screenerDigest.js、public/sectorHeatmap.js、public/chartPro.js、status.json（public/i18n.js 已排查无需改动）。1）统一数值/字符串空值防御：各模块新增 isFiniteNum/fmtNum/fmtLocale 兜底，保护直接 .toFixed/.toLocaleString/.slice/.toUpperCase 对 null/undefined/NaN/空串的调用，缺失数值统一显示 —，合法 0 保留正常格式，dirClass/pctClass 对非有限值返回 flat/flat-text。2）错误状态呈现（不再静默当空数据）：为 quotes、kline、etfMonitor、limitUpView、macroMonitor、sectorHeatmap（含钻取分时与成份股）、strategiesView、screenerDigest（含批量选股部分失败提示、简报列表/详情、复制失败提示）、t0Trainer（draw/settle/loadHistory/删除清空）、datasource 弹窗补全 res.ok 与 JSON 解析校验、错误提示文案及最近成功时间（如有）。3）小不一致清理：修复 etfMonitor.js 板块异动 toast 向已改用 textContent 的 showToast 传入 HTML 标签的问题（改为纯文本提示）；统一各处 '--' 占位为 '—' 并保留全部 esc() 转义不回退。严格未运行任何 shell/终端命令，未 commit/push，待劳拉做语法检查与无头浏览器验收。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-empty-value-guards",
+      "title": "【界面5】前端空值渲染兜底与错误状态呈现（G12/G14/S10，改动 public/*.js 与 status.json，未运行 shell，待劳拉审查与实测）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "interface"
+    },
     {
       "id": "interface-xss-escape",
       "title": "【界面4】app.js XSS 转义统一（I08，改动 public/app.js、status.json，未运行 shell，待劳拉审查与实测）",

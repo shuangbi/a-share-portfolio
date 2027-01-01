@@ -142,8 +142,13 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
+function isFiniteNum(val) {
+  return val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
+}
+
 function fmtMoney(val, showSign = false) {
-  const num = Number(val) || 0;
+  if (!isFiniteNum(val)) return '—';
+  const num = Number(val);
   const abs = Math.abs(num).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (showSign) {
     if (num > 0) return `+¥${abs}`;
@@ -152,18 +157,20 @@ function fmtMoney(val, showSign = false) {
   return num < 0 ? `-¥${abs}` : `¥${abs}`;
 }
 
-function fmtNum(val, digits = 2) {
-  return (Number(val) || 0).toFixed(digits);
+function fmtNum(val, digits = 2, fallback = '—') {
+  return isFiniteNum(val) ? Number(val).toFixed(digits) : fallback;
 }
 
 function fmtPct(val, showSign = true) {
-  const num = Number(val) || 0;
+  if (!isFiniteNum(val)) return '—';
+  const num = Number(val);
   const sign = showSign && num > 0 ? '+' : '';
   return `${sign}${num.toFixed(2)}%`;
 }
 
 function dirClass(val) {
-  const n = Number(val) || 0;
+  if (!isFiniteNum(val)) return 'flat';
+  const n = Number(val);
   if (n > 0) return 'up';
   if (n < 0) return 'down';
   return 'flat';
@@ -461,6 +468,7 @@ function sendDesktopNotification(title, body) {
 let quotesFetchSeq = 0;
 let quotesInFlight = false;
 let quotesLastFailed = false;
+let quotesLastOkStr = '';
 let signalsFetchSeq = 0;
 let signalsLastFailed = false;
 let macroFetchSeq = 0;
@@ -469,6 +477,7 @@ let orderbookFetchSeq = 0;
 let lastOrderbookSymbol = null;
 let klineLoadSeq = 0;
 let klineLastLoadedKey = '';
+let klineLastOkStr = '';
 let watchlistSearchSeq = 0;
 let tradeSearchSeq = 0;
 let tradePreviewSeq = 0;
@@ -653,22 +662,24 @@ async function fetchQuotes() {
       sina: '实时行情 · 新浪财经'
     };
     if (data.source === 'error') {
+      const lastOkNote = quotesLastOkStr ? `（上次成功 ${quotesLastOkStr}）` : '';
       if (feedBadge) {
-        feedBadge.textContent = '行情异常 (数据源错误)';
+        feedBadge.textContent = `行情异常 (数据源错误)${quotesLastOkStr ? ` · ${quotesLastOkStr}` : ''}`;
         feedBadge.className = 'badge badge-sim';
       }
       window.__updateFeedHealth?.('quotes', {
         label: 'A股/自选行情',
         source: 'error',
         level: 'error',
-        detail: data.error || '数据源返回异常'
+        detail: `${data.error || '数据源返回异常'}${lastOkNote}`
       });
       if (!quotesLastFailed) {
         quotesLastFailed = true;
-        showToast('行情更新异常', data.error || '数据源返回异常，当前价格可能滞后', true);
+        showToast('行情更新异常', `${data.error || '数据源返回异常'}，当前价格可能滞后${lastOkNote}`, true);
       }
     } else {
       quotesLastFailed = false;
+      quotesLastOkStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       if (feedBadge) {
         if (sourceLabels[data.source] && !state.simMode) {
           feedBadge.textContent = sourceLabels[data.source];
@@ -730,20 +741,21 @@ async function fetchQuotes() {
     if (seq !== quotesFetchSeq) return;
     console.error('Failed to fetch quotes:', err);
     const errMsg = err?.message || '请求失败';
+    const lastOkNote = quotesLastOkStr ? `（上次成功 ${quotesLastOkStr}）` : '';
     const feedBadge = document.getElementById('feed-source-badge');
     if (feedBadge) {
-      feedBadge.textContent = `行情异常 (${errMsg.slice(0, 20)})`;
+      feedBadge.textContent = `行情异常 (${errMsg.slice(0, 20)})${quotesLastOkStr ? ` · ${quotesLastOkStr}` : ''}`;
       feedBadge.className = 'badge badge-sim';
     }
     window.__updateFeedHealth?.('quotes', {
       label: 'A股/自选行情',
       source: 'error',
       level: 'error',
-      detail: errMsg
+      detail: `${errMsg}${lastOkNote}`
     });
     if (!quotesLastFailed) {
       quotesLastFailed = true;
-      showToast('行情刷新失败', `${errMsg}（页面保留上次价格，待网络恢复后自动更新）`, true);
+      showToast('行情刷新失败', `${errMsg}${lastOkNote}（页面保留上次价格，待网络恢复后自动更新）`, true);
     }
   } finally {
     if (seq === quotesFetchSeq) quotesInFlight = false;
@@ -898,13 +910,14 @@ async function ensureKlinesForWatchlist() {
 
 // --- Alert Evaluation ---
 function formatRuleLabel(alert) {
+  const thNum = isFiniteNum(alert?.threshold) ? Number(alert.threshold) : null;
   const map = {
-    price_above: `价格 ≥ ¥${fmtNum(alert.threshold)}`,
-    price_below: `价格 ≤ ¥${fmtNum(alert.threshold)}`,
-    pct_above: `日涨幅 ≥ +${fmtNum(alert.threshold)}%`,
-    pct_below: `日跌幅 ≤ -${Math.abs(Number(alert.threshold)).toFixed(2)}%`
+    price_above: `价格 ≥ ${thNum !== null ? `¥${fmtNum(thNum)}` : '—'}`,
+    price_below: `价格 ≤ ${thNum !== null ? `¥${fmtNum(thNum)}` : '—'}`,
+    pct_above: `日涨幅 ≥ ${thNum !== null ? `+${fmtNum(thNum)}%` : '—'}`,
+    pct_below: `日跌幅 ≤ ${thNum !== null ? `-${Math.abs(thNum).toFixed(2)}%` : '—'}`
   };
-  return map[alert.type] || '';
+  return map[alert?.type] || '';
 }
 
 const riskSentinelCooldown = new Map();
@@ -1137,12 +1150,12 @@ function renderIndices() {
   const extraStrip = document.getElementById('index-strip-extra');
   const cards = INDICES.map(sym => {
     const q = state.quotes[sym];
-    if (!q || q.source === 'no_data' || q.price === null) {
+    if (!q || q.source === 'no_data' || !isFiniteNum(q.price)) {
       return `
         <div class="index-card">
           <div>
             <div class="index-name">${esc(q?.name || sym)}</div>
-            <div class="index-code mono">${esc(q?.code || sym.slice(2))}</div>
+            <div class="index-code mono">${esc(q?.code || String(sym || '').slice(2))}</div>
           </div>
           <div>
             <div class="index-price mono muted">No Data</div>
@@ -1152,17 +1165,18 @@ function renderIndices() {
       `;
     }
     const cls = dirClass(q.change);
-    const sparkSvg = buildIndexSparklineSvg(state.indexSparklines?.[sym], q.change >= 0);
+    const chgSign = isFiniteNum(q.change) && Number(q.change) >= 0 ? '+' : '';
+    const sparkSvg = buildIndexSparklineSvg(state.indexSparklines?.[sym], Number(q.change) >= 0);
     return `
-      <div class="index-card clickable has-spark" data-index-symbol="${esc(sym)}" data-index-name="${esc(q.name)}" title="点击查看 ${esc(q.name)} 分时图与K线">
+      <div class="index-card clickable has-spark" data-index-symbol="${esc(sym)}" data-index-name="${esc(q.name || sym)}" title="点击查看 ${esc(q.name || sym)} 分时图与K线">
         <div class="index-card-top">
           <div>
-            <div class="index-name">${esc(q.name)}</div>
-            <div class="index-code mono">${esc(q.code)}</div>
+            <div class="index-name">${esc(q.name || sym)}</div>
+            <div class="index-code mono">${esc(q.code || String(sym || '').slice(2))}</div>
           </div>
           <div>
             <div class="index-price mono ${cls}">${fmtNum(q.price)}</div>
-            <div class="index-change mono ${cls}">${q.change >= 0 ? '+' : ''}${fmtNum(q.change)} (${fmtPct(q.changePct)})</div>
+            <div class="index-change mono ${cls}">${chgSign}${fmtNum(q.change)} (${fmtPct(q.changePct)})</div>
           </div>
         </div>
         ${sparkSvg ? `<div class="index-spark-wrap">${sparkSvg}</div>` : ''}
@@ -1174,18 +1188,18 @@ function renderIndices() {
 
   const extraCards = [];
   const m = state.marketMedian;
-  if (m && Number.isFinite(m.medianPct)) {
+  if (m && isFiniteNum(m.medianPct)) {
     const mCls = dirClass(m.medianPct);
     const shPct = state.quotes.sh000001?.changePct;
-    const vsIdx = Number.isFinite(shPct) ? Number((m.medianPct - shPct).toFixed(2)) : null;
+    const vsIdx = isFiniteNum(shPct) ? Number((Number(m.medianPct) - Number(shPct)).toFixed(2)) : null;
     const moodText = vsIdx !== null
       ? `较沪指 ${vsIdx >= 0 ? '+' : ''}${vsIdx}%`
-      : (m.medianPct >= 0 ? '赚钱效应偏暖' : '赚钱效应偏弱');
+      : (Number(m.medianPct) >= 0 ? '赚钱效应偏暖' : '赚钱效应偏弱');
     extraCards.push(`
-      <div class="index-card extra-median-card" title="全A ${esc(m.totalCount)} 只个股涨跌幅中位数${m.medianStock ? ` (中位股: ${esc(m.medianStock)})` : ''}">
+      <div class="index-card extra-median-card" title="全A ${esc(m.totalCount ?? '—')} 只个股涨跌幅中位数${m.medianStock ? ` (中位股: ${esc(m.medianStock)})` : ''}">
         <div>
           <div class="index-name">全A个股中位数</div>
-          <div class="index-code mono">${esc(m.totalCount)}只 · ${esc(m.medianStock || '--')}</div>
+          <div class="index-code mono">${esc(m.totalCount ?? '—')}只 · ${esc(m.medianStock || '—')}</div>
         </div>
         <div>
           <div class="index-price mono ${mCls}">${fmtPct(m.medianPct)}</div>
@@ -1210,10 +1224,10 @@ function renderIndices() {
 
   for (const [id, label, code] of [['KS11', '韩国KOSPI', 'KS11'], ['N225', '日经225', 'N225']]) {
     const mq = state.macroQuotes?.[id];
-    if (mq && mq.source !== 'no_data' && Number.isFinite(mq.price)) {
+    if (mq && mq.source !== 'no_data' && isFiniteNum(mq.price)) {
       const mCls = dirClass(mq.changePct);
-      const chg = Number(mq.change ?? 0);
-      const sparkSvg = buildIndexSparklineSvg(state.indexSparklines?.[id], mq.changePct >= 0);
+      const chgSign = isFiniteNum(mq.change) && Number(mq.change) >= 0 ? '+' : '';
+      const sparkSvg = buildIndexSparklineSvg(state.indexSparklines?.[id], (Number(mq.changePct) || 0) >= 0);
       extraCards.push(`
         <div class="index-card ${sparkSvg ? 'has-spark' : ''}" title="${esc(label)} (${mq.source === 'sim' ? '模拟' : '实时'})">
           <div class="${sparkSvg ? 'index-card-top' : ''}" style="${sparkSvg ? '' : 'display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;'}">
@@ -1223,7 +1237,7 @@ function renderIndices() {
             </div>
             <div>
               <div class="index-price mono ${mCls}">${fmtNum(mq.price)}</div>
-              <div class="index-change mono ${mCls}">${chg >= 0 ? '+' : ''}${fmtNum(chg)} (${fmtPct(mq.changePct)})</div>
+              <div class="index-change mono ${mCls}">${chgSign}${fmtNum(mq.change)} (${fmtPct(mq.changePct)})</div>
             </div>
           </div>
           ${sparkSvg ? `<div class="index-spark-wrap">${sparkSvg}</div>` : ''}
@@ -1257,11 +1271,14 @@ function renderKPIs() {
 
   for (const h of state.portfolio.holdings) {
     const q = state.quotes[h.symbol];
-    const price = q ? q.price : h.avgCost;
-    const prevClose = q ? q.prevClose : h.avgCost;
-    marketValue += price * h.shares;
-    totalCost += h.avgCost * h.shares;
-    dayPnl += (price - prevClose) * h.shares;
+    const hasQ = q && q.source !== 'no_data' && isFiniteNum(q.price);
+    const shares = isFiniteNum(h.shares) ? Number(h.shares) : 0;
+    const avgCost = isFiniteNum(h.avgCost) ? Number(h.avgCost) : 0;
+    const price = hasQ ? Number(q.price) : avgCost;
+    const prevClose = hasQ && isFiniteNum(q.prevClose) ? Number(q.prevClose) : avgCost;
+    marketValue += price * shares;
+    totalCost += avgCost * shares;
+    dayPnl += (price - prevClose) * shares;
   }
 
   // Adjust today's P&L for intraday BUYs and SELLs so newly bought shares measure from buy price (not prevClose)
@@ -1269,10 +1286,11 @@ function renderKPIs() {
   for (const t of (state.portfolio.trades || [])) {
     const tDate = String(t.time || '').replace(/\//g, '-').slice(0, 10);
     if (tDate !== todayStr) continue;
+    if (!isFiniteNum(t.price) || !isFiniteNum(t.shares)) continue;
     const q = state.quotes[t.symbol];
     const h = state.portfolio.holdings.find(x => x.symbol === t.symbol);
-    const prevClose = q ? q.prevClose : (h ? h.avgCost : Number(t.price) || 0);
-    const diff = (Number(t.price) - prevClose) * Number(t.shares || 0);
+    const prevClose = q && isFiniteNum(q.prevClose) ? Number(q.prevClose) : (h && isFiniteNum(h.avgCost) ? Number(h.avgCost) : Number(t.price));
+    const diff = (Number(t.price) - prevClose) * Number(t.shares);
     if (t.side === 'SELL') dayPnl += diff;
     else if (t.side === 'BUY') dayPnl -= diff;
   }
@@ -1428,12 +1446,12 @@ function computeTTradeSummary(trades) {
   const bySymbol = new Map();
   for (const b of byDaySym.values()) {
     if (!b.buys.length || !b.sells.length) continue;
-    const buyShares = b.buys.reduce((s, x) => s + Number(x.shares || 0), 0);
-    const sellShares = b.sells.reduce((s, x) => s + Number(x.shares || 0), 0);
-    const buyAmt = b.buys.reduce((s, x) => s + Number(x.amount || x.price * x.shares || 0), 0);
-    const sellAmt = b.sells.reduce((s, x) => s + Number(x.amount || x.price * x.shares || 0), 0);
+    const buyShares = b.buys.reduce((s, x) => s + (isFiniteNum(x.shares) ? Number(x.shares) : 0), 0);
+    const sellShares = b.sells.reduce((s, x) => s + (isFiniteNum(x.shares) ? Number(x.shares) : 0), 0);
+    const buyAmt = b.buys.reduce((s, x) => s + (isFiniteNum(x.amount) ? Number(x.amount) : (isFiniteNum(x.price) && isFiniteNum(x.shares) ? Number(x.price) * Number(x.shares) : 0)), 0);
+    const sellAmt = b.sells.reduce((s, x) => s + (isFiniteNum(x.amount) ? Number(x.amount) : (isFiniteNum(x.price) && isFiniteNum(x.shares) ? Number(x.price) * Number(x.shares) : 0)), 0);
     const matched = Math.min(buyShares, sellShares);
-    if (matched <= 0) continue;
+    if (matched <= 0 || buyShares <= 0 || sellShares <= 0) continue;
     const avgBuy = buyAmt / buyShares;
     const avgSell = sellAmt / sellShares;
     const pnl = Number(((avgSell - avgBuy) * matched).toFixed(2));
@@ -1487,38 +1505,42 @@ function renderHoldings(totalAssets) {
 
   const fmtSpeedCell = sym => {
     const spd = getQuoteSpeed5m(sym);
-    if (spd === null) return `<td class="num muted">--</td>`;
-    const cls = spd > 0 ? 'up-text' : spd < 0 ? 'down-text' : 'muted';
-    const sign = spd >= 0 ? '+' : '';
-    const strong = Math.abs(spd) >= 0.5 ? 'font-weight:700;' : '';
-    return `<td class="num mono ${cls}" style="${strong}">${sign}${spd.toFixed(2)}%</td>`;
+    if (!isFiniteNum(spd)) return `<td class="num muted">—</td>`;
+    const n = Number(spd);
+    const cls = n > 0 ? 'up-text' : n < 0 ? 'down-text' : 'muted';
+    const sign = n >= 0 ? '+' : '';
+    const strong = Math.abs(n) >= 0.5 ? 'font-weight:700;' : '';
+    return `<td class="num mono ${cls}" style="${strong}">${sign}${n.toFixed(2)}%</td>`;
   };
 
   const renderSignalCell = sym => {
     const sig = state.signals[sym];
+    const scoreTxt = isFiniteNum(sig?.score) ? `${Number(sig.score) > 0 ? '+' : ''}${sig.score}` : '—';
     return sig
-      ? `<span class="signal-badge ${esc(sig.actionLevel)}">${esc(sig.action)} (${sig.score > 0 ? '+' : ''}${esc(sig.score)})</span>
+      ? `<span class="signal-badge ${esc(sig.actionLevel || 'neutral')}">${esc(sig.action || '—')} (${esc(scoreTxt)})</span>
          <div class="signal-reason" title="${esc((sig.reasons || []).join('；'))}">${esc(sig.reasons?.[0] || '')}</div>`
       : `<span class="muted">计算中...</span>`;
   };
 
   const holdingRows = displayedHoldings.map(h => {
     const q = state.quotes[h.symbol];
-    const hasPrice = q && q.source !== 'no_data' && Number.isFinite(q.price);
-    const price = hasPrice ? q.price : h.avgCost;
+    const hasPrice = q && q.source !== 'no_data' && isFiniteNum(q.price);
+    const avgCost = isFiniteNum(h.avgCost) ? Number(h.avgCost) : 0;
+    const shares = isFiniteNum(h.shares) ? Number(h.shares) : 0;
+    const price = hasPrice ? Number(q.price) : avgCost;
     const prev = state.prevPrices[h.symbol];
     const flashCls = hasPrice && prev !== undefined && price > prev ? 'flash-up' : hasPrice && prev !== undefined && price < prev ? 'flash-down' : '';
     const changePct = hasPrice ? q.changePct : null;
-    const mv = price * h.shares;
+    const mv = price * shares;
     const weight = totalAssets > 0 ? (mv / totalAssets) * 100 : 0;
-    const pnl = (price - h.avgCost) * h.shares;
-    const pnlPct = h.avgCost > 0 ? ((price - h.avgCost) / h.avgCost) * 100 : 0;
-    const board = q ? q.board : 'A股';
+    const pnl = (price - avgCost) * shares;
+    const pnlPct = avgCost > 0 ? ((price - avgCost) / avgCost) * 100 : 0;
+    const board = q?.board || 'A股';
     const hd = formatHoldingDuration(getHoldingStartDate(h));
-    const spark = buildSparklineSvg(state.klines[h.symbol], (changePct ?? 0) >= 0);
+    const spark = buildSparklineSvg(state.klines[h.symbol], (Number(changePct) || 0) >= 0);
     const sig = state.signals[h.symbol];
-    const rsiVal = sig?.indicators?.rsi6 ?? '--';
-    const volRatio = sig?.indicators?.volRatio ?? '--';
+    const rsiVal = sig?.indicators?.rsi6 ?? '—';
+    const volRatio = sig?.indicators?.volRatio ?? '—';
 
     const resHits = state.resonanceMap.get(h.symbol);
     const resTag = resHits && resHits.length >= 2
@@ -1528,26 +1550,26 @@ function renderHoldings(totalAssets) {
     return `
       <tr class="hw-holding-row ${flashCls} ${resTag ? 'resonance-row' : ''}">
         <td>
-          <div class="stock-cell stock-link" data-kline-symbol="${esc(h.symbol)}" data-kline-name="${esc(q ? q.name : h.name)}" title="点击查看行情与K线">
+          <div class="stock-cell stock-link" data-kline-symbol="${esc(h.symbol)}" data-kline-name="${esc(q?.name || h.name || h.symbol)}" title="点击查看行情与K线">
             <div class="stock-name-row">
               <span class="holding-pin-badge">持仓</span>
-              <span>${esc(q ? q.name : h.name)}</span>
+              <span>${esc(q?.name || h.name || h.symbol)}</span>
               <span class="badge-board">${esc(board)}</span>
               ${resTag}
             </div>
-            <div class="stock-code-row mono">${esc(h.symbol.toUpperCase())} · ${esc(hd.spanText)}</div>
+            <div class="stock-code-row mono">${esc(String(h.symbol || '').toUpperCase())} · ${esc(hd.spanText)}</div>
           </div>
         </td>
         <td class="num ${hasPrice ? dirClass(changePct) : 'muted'}"><strong>${hasPrice ? fmtNum(price) : 'No Data'}</strong></td>
         <td class="num"><span class="pct-pill ${hasPrice ? dirClass(changePct) : 'flat'}">${hasPrice ? fmtPct(changePct) : 'No Data'}</span></td>
         ${fmtSpeedCell(h.symbol)}
         <td class="num">
-          <div class="mono">${h.shares.toLocaleString('zh-CN')}股</div>
-          <div class="muted mono">成本 ¥${fmtNum(h.avgCost)}${tSummary.bySymbol.has(h.symbol) ? ` · <span class="${tSummary.bySymbol.get(h.symbol) >= 0 ? 'up-text' : 'down-text'}">做T ${fmtMoney(tSummary.bySymbol.get(h.symbol), true)}</span>` : ''}</div>
+          <div class="mono">${isFiniteNum(h.shares) ? `${shares.toLocaleString('zh-CN')}股` : '—'}</div>
+          <div class="muted mono">成本 ${isFiniteNum(h.avgCost) ? `¥${fmtNum(h.avgCost)}` : '—'}${tSummary.bySymbol.has(h.symbol) ? ` · <span class="${tSummary.bySymbol.get(h.symbol) >= 0 ? 'up-text' : 'down-text'}">做T ${fmtMoney(tSummary.bySymbol.get(h.symbol), true)}</span>` : ''}</div>
         </td>
         <td class="num ${dirClass(pnl)}">
           <div>${state.showTotalMarketValue ? `${fmtMoney(pnl, true)} ` : ''}<span class="${dirClass(pnl)}">${fmtPct(pnlPct)}</span></div>
-          <div class="muted mono">仓位 ${weight.toFixed(1)}%${state.showTotalMarketValue ? ` · ${fmtMoney(mv)}` : ''}</div>
+          <div class="muted mono">仓位 ${fmtNum(weight, 1)}%${state.showTotalMarketValue ? ` · ${fmtMoney(mv)}` : ''}</div>
         </td>
         <td>${renderSignalCell(h.symbol)}</td>
         <td class="num muted">${esc(rsiVal)} / ${esc(volRatio)}</td>
@@ -1570,10 +1592,10 @@ function renderHoldings(totalAssets) {
     const q = state.quotes[sym];
     const isFirst = idx === 0;
     const isLast = idx === displayedWatch.length - 1;
-    if (!q || q.source === 'no_data' || q.price === null) {
+    if (!q || q.source === 'no_data' || !isFiniteNum(q.price)) {
       return `
         <tr>
-          <td colspan="9" class="muted">${esc(q?.name || sym.toUpperCase())} · No Data（数据源暂不可用）</td>
+          <td colspan="9" class="muted">${esc(q?.name || String(sym || '').toUpperCase())} · No Data（数据源暂不可用）</td>
           <td class="actions-col">
             <button class="btn btn-danger-ghost btn-xs" data-action="remove-watch" data-symbol="${esc(sym)}">删</button>
           </td>
@@ -1581,10 +1603,10 @@ function renderHoldings(totalAssets) {
       `;
     }
     const cls = dirClass(q.change);
-    const spark = buildSparklineSvg(state.klines[sym], q.change >= 0);
+    const spark = buildSparklineSvg(state.klines[sym], (Number(q.change) || 0) >= 0);
     const sig = state.signals[sym];
-    const rsiVal = sig?.indicators?.rsi6 ?? '--';
-    const volRatio = sig?.indicators?.volRatio ?? '--';
+    const rsiVal = sig?.indicators?.rsi6 ?? '—';
+    const volRatio = sig?.indicators?.volRatio ?? '—';
 
     const resHits = state.resonanceMap.get(sym);
     const resTag = resHits && resHits.length >= 2
@@ -1645,8 +1667,9 @@ function renderTrades() {
       const totCls = tSum.totalPnl >= 0 ? 'up-text' : 'down-text';
       const chipsHtml = tSum.records.slice(0, 6).map(r => {
         const cls = r.pnl >= 0 ? 'up-text' : 'down-text';
-        const dSign = r.diffPerShare >= 0 ? '+' : '';
-        return `<span class="t-chip mono">${esc(r.date.slice(5))} ${esc(r.name)} ${esc(r.matched)}股 (${dSign}${r.diffPerShare.toFixed(2)}) <strong class="${cls}">${fmtMoney(r.pnl, true)}</strong></span>`;
+        const dNum = isFiniteNum(r.diffPerShare) ? Number(r.diffPerShare) : null;
+        const dSign = dNum !== null && dNum >= 0 ? '+' : '';
+        return `<span class="t-chip mono">${esc(String(r.date || '').slice(5) || '—')} ${esc(r.name || '—')} ${esc(r.matched ?? '—')}股 (${dNum !== null ? `${dSign}${dNum.toFixed(2)}` : '—'}) <strong class="${cls}">${fmtMoney(r.pnl, true)}</strong></span>`;
       }).join('');
       tBox.innerHTML = `
         <div class="t-profit-head">
@@ -1674,13 +1697,14 @@ function renderTrades() {
 
   tbody.innerHTML = trades.map(t => {
     const isBuy = t.side === 'BUY';
+    const sharesText = isFiniteNum(t.shares) ? Number(t.shares).toLocaleString('zh-CN') : '—';
     return `
       <tr>
-        <td class="mono muted">${esc(t.time)}</td>
+        <td class="mono muted">${esc(t.time || '—')}</td>
         <td><span class="pct-pill ${isBuy ? 'up' : 'down'}">${isBuy ? '买入' : '卖出'}</span></td>
-        <td><span class="stock-link" data-kline-symbol="${esc(t.symbol)}" data-kline-name="${esc(t.name)}" title="点击查看行情与K线"><strong>${esc(t.name)}</strong> <span class="mono muted">${esc(String(t.symbol || '').toUpperCase())}</span></span></td>
+        <td><span class="stock-link" data-kline-symbol="${esc(t.symbol)}" data-kline-name="${esc(t.name || t.symbol || '—')}" title="点击查看行情与K线"><strong>${esc(t.name || '—')}</strong> <span class="mono muted">${esc(String(t.symbol || '').toUpperCase() || '—')}</span></span></td>
         <td class="num">${fmtNum(t.price)}</td>
-        <td class="num">${Number(t.shares).toLocaleString('zh-CN')}</td>
+        <td class="num">${sharesText}</td>
         <td class="num">${fmtMoney(t.amount)}</td>
         <td class="muted">${esc(t.note || '-')}</td>
         <td class="num">
@@ -1698,10 +1722,12 @@ function renderAllocation(marketValue, cash, totalAssets) {
 
   const slices = state.portfolio.holdings.map((h, i) => {
     const q = state.quotes[h.symbol];
-    const val = (q ? q.price : h.avgCost) * h.shares;
+    const price = q && q.source !== 'no_data' && isFiniteNum(q.price) ? Number(q.price) : (isFiniteNum(h.avgCost) ? Number(h.avgCost) : 0);
+    const shares = isFiniteNum(h.shares) ? Number(h.shares) : 0;
+    const val = price * shares;
     return {
       symbol: h.symbol,
-      label: q ? q.name : h.name,
+      label: q?.name || h.name || h.symbol || '—',
       value: val,
       color: DONUT_COLORS[i % (DONUT_COLORS.length - 1)]
     };
@@ -1724,7 +1750,7 @@ function renderAllocation(marketValue, cash, totalAssets) {
   let offset = 0;
 
   const circles = slices.map(s => {
-    const pct = s.value / totalAssets;
+    const pct = totalAssets > 0 && isFiniteNum(s.value) ? Number(s.value) / totalAssets : 0;
     const dash = pct * circumference;
     const circle = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="${s.color}" stroke-width="7" stroke-dasharray="${dash} ${circumference - dash}" stroke-dashoffset="${-offset}" transform="rotate(-90 ${cx} ${cy})" />`;
     offset += dash;
@@ -1734,16 +1760,16 @@ function renderAllocation(marketValue, cash, totalAssets) {
   chartEl.innerHTML = `
     <svg width="48" height="48" viewBox="0 0 48 48">
       ${circles}
-      <text x="24" y="27" text-anchor="middle" fill="#f1f5f9" font-size="10" font-weight="700">${((marketValue / totalAssets) * 100).toFixed(0)}%</text>
+      <text x="24" y="27" text-anchor="middle" fill="#f1f5f9" font-size="10" font-weight="700">${totalAssets > 0 ? `${((marketValue / totalAssets) * 100).toFixed(0)}%` : '—'}</text>
     </svg>
   `;
 
   legendEl.innerHTML = slices.map(s => {
-    const pct = ((s.value / totalAssets) * 100).toFixed(1);
+    const pct = totalAssets > 0 && isFiniteNum(s.value) ? `${((Number(s.value) / totalAssets) * 100).toFixed(1)}%` : '—';
     return `
       <li class="legend-item">
         <span class="legend-left ${s.symbol ? 'stock-link' : ''}" ${s.symbol ? `data-kline-symbol="${esc(s.symbol)}" data-kline-name="${esc(s.label)}" title="点击查看行情与K线"` : ''}><span class="legend-dot" style="background:${s.color}"></span>${esc(s.label)}</span>
-        <span class="mono">${pct}%${state.showTotalMarketValue ? ` · ${fmtMoney(s.value)}` : ''}</span>
+        <span class="mono">${pct}${state.showTotalMarketValue ? ` · ${fmtMoney(s.value)}` : ''}</span>
       </li>
     `;
   }).join('');
@@ -1773,7 +1799,7 @@ function renderAlerts() {
   } else {
     rulesList.innerHTML = alerts.map(a => {
       const q = state.quotes[a.symbol];
-      const name = q ? q.name : a.name;
+      const name = q?.name || a.name || a.symbol || '—';
       const statusText = a.triggeredAt
         ? `已触发 ${a.triggeredDate ? a.triggeredDate + ' ' : ''}${a.triggeredAt}`
         : (a.enabled ? '监控中' : '已暂停');
@@ -1810,7 +1836,7 @@ function renderAlerts() {
     } else {
       dsListEl.innerHTML = dynStops.map(ds => {
         const q = state.quotes[ds.symbol];
-        const name = q ? q.name : ds.name;
+        const name = q?.name || ds.name || ds.symbol || '—';
         const lockBadge = ds.breakevenLocked ? `<span class="badge badge-live" style="margin-left:6px;">已锁盈保本</span>` : '';
         const statusTxt = ds.triggeredAt
           ? `已触发 ${esc(ds.triggeredDate ? ds.triggeredDate + ' ' : '')}${esc(ds.triggeredAt)} (线 ¥${fmtNum(ds.stopPrice)})`
@@ -1818,7 +1844,7 @@ function renderAlerts() {
         return `
           <li class="alert-item ${ds.triggeredAt ? 'triggered' : ''}">
             <div>
-              <div><strong>${esc(name)}</strong> <span class="muted">止盈+${esc(ds.takeProfitStepPct)}% / 止损-${esc(ds.trailDrawdownPct)}%</span>${lockBadge}</div>
+              <div><strong>${esc(name)}</strong> <span class="muted">止盈+${esc(ds.takeProfitStepPct ?? '—')}% / 止损-${esc(ds.trailDrawdownPct ?? '—')}%</span>${lockBadge}</div>
               <div class="muted mono" style="font-size:11.5px;">${statusTxt}</div>
             </div>
             <div class="btn-row">
@@ -1838,8 +1864,8 @@ function renderAlerts() {
   } else {
     histList.innerHTML = hist.map(h => `
       <li class="alert-history-item">
-        <div><strong>${esc(h.name)} (${esc(h.code)})</strong> · <span class="mono">${esc(h.time)}</span></div>
-        <div class="muted">${esc(h.rule)} → 现价 ¥${fmtNum(h.price)} (${fmtPct(h.changePct)})</div>
+        <div><strong>${esc(h.name || '—')} (${esc(h.code || '—')})</strong> · <span class="mono">${esc(h.time || '—')}</span></div>
+        <div class="muted">${esc(h.rule || '—')} → 现价 ${isFiniteNum(h.price) ? `¥${fmtNum(h.price)}` : '—'} (${fmtPct(h.changePct)})</div>
       </li>
     `).join('');
   }
@@ -1904,19 +1930,19 @@ function renderHoldingsRiskTicker() {
   const risk = ind.riskAlert;
   const lvl = risk?.level || 'ok';
   const statusLabel = risk?.label || '🟢 量价正常';
-  const hasPrice = q && q.source !== 'no_data' && Number.isFinite(q.price);
+  const hasPrice = q && q.source !== 'no_data' && isFiniteNum(q.price);
   const priceStr = hasPrice ? `¥${fmtNum(q.price)} (${fmtPct(q.changePct)})` : '';
-  const rsiStr = `RSI6:${ind.rsi6 ?? '--'}/14:${ind.rsi14 ?? '--'}`;
-  const volStr = `量比:${ind.volRatio ?? '--'}`;
+  const rsiStr = `RSI6:${ind.rsi6 ?? '—'}/14:${ind.rsi14 ?? '—'}`;
+  const volStr = `量比:${ind.volRatio ?? '—'}`;
   const reasonStr = risk?.detail || sig?.reasons?.[0] || '量价与布林带结构正常';
 
   el.className = `risk-ticker-bar level-${lvl}`;
   el.innerHTML = `
     <div class="risk-ticker-left">
       <span class="risk-ticker-tag">🛡️ 持仓风控${items.length > 1 ? ` ${riskTickerIdx + 1}/${items.length}` : ''}</span>
-      <span class="risk-ticker-stock" data-kline-symbol="${esc(h.symbol)}" data-kline-name="${esc(q?.name || h.name)}" title="点击查看K线与VSA/BOLL风控图">
-        <span>${esc(q?.name || h.name)}</span>
-        <span class="mono muted">${esc(h.symbol.toUpperCase())}</span>
+      <span class="risk-ticker-stock" data-kline-symbol="${esc(h.symbol)}" data-kline-name="${esc(q?.name || h.name || h.symbol)}" title="点击查看K线与VSA/BOLL风控图">
+        <span>${esc(q?.name || h.name || h.symbol)}</span>
+        <span class="mono muted">${esc(String(h.symbol || '').toUpperCase())}</span>
         ${priceStr ? `<span class="mono ${dirClass(q.changePct)}">${esc(priceStr)}</span>` : ''}
       </span>
       <span class="risk-ticker-status ${esc(lvl)}">${esc(statusLabel)}</span>
@@ -3543,7 +3569,9 @@ function bindEvents() {
     healthBox.innerHTML = '<div class="muted">正在检测各数据源连通性...</div>';
     try {
       const res = await fetch('/api/datasource/status');
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!data || typeof data !== 'object') throw new Error('响应格式异常');
       const cfg = data.config || {};
       const h = data.health || {};
       dsQuoteOrder = Array.isArray(cfg.quoteProviderOrder) ? [...cfg.quoteProviderOrder] : ['tencent', 'sina', 'eastmoney'];
@@ -3611,19 +3639,23 @@ function bindEvents() {
     const tokenVal = document.getElementById('ds-tushare-token').value.trim();
     if (tokenVal) payload.tushareToken = tokenVal;
 
-    const res = await fetch('/api/datasource/config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast('保存失败', data.error || `HTTP ${res.status}`, true);
-      return;
+    try {
+      const res = await fetch('/api/datasource/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('保存失败', data.error || `HTTP ${res.status}`, true);
+        return;
+      }
+      closeModal('datasource-modal');
+      showToast('数据源已保存', '优先级与数据源配置已更新');
+      fetchQuotes();
+    } catch (err) {
+      showToast('保存失败', err?.message || '请求异常', true);
     }
-    closeModal('datasource-modal');
-    showToast('数据源已保存', '优先级与数据源配置已更新');
-    fetchQuotes();
   });
 }
 
@@ -3645,7 +3677,7 @@ function renderKlineNavBar() {
   bar.classList.remove('hidden');
   select.innerHTML = '';
   list.forEach((item, i) => {
-    const pct = item.changePct !== undefined && item.changePct !== null
+    const pct = isFiniteNum(item.changePct)
       ? ` ${Number(item.changePct) >= 0 ? '+' : ''}${Number(item.changePct).toFixed(2)}%`
       : '';
     const code = item.code || String(item.symbol || '').slice(2);
@@ -3711,41 +3743,45 @@ function renderOrderbookPanel(panel, data) {
   const prevClose = data.prevClose || data.price || 1;
   const vf = data.volumeForecast;
   const titleEl = document.getElementById('kline-modal-title');
-  if (titleEl && data.price > 0) {
-    const pct = Number.isFinite(data.changePct) ? data.changePct : ((data.price - prevClose) / prevClose) * 100;
-    const sign = pct >= 0 ? '+' : '';
-    const amtYi = Number(data.amountYi ?? 0).toFixed(2);
-    const dispName = data.name || state.quotes[data.symbol]?.name || state.klineModalName || data.symbol;
+  if (titleEl && isFiniteNum(data.price) && Number(data.price) > 0) {
+    const pct = isFiniteNum(data.changePct)
+      ? Number(data.changePct)
+      : (isFiniteNum(prevClose) && Number(prevClose) > 0 ? ((Number(data.price) - Number(prevClose)) / Number(prevClose)) * 100 : null);
+    const sign = pct !== null && pct >= 0 ? '+' : '';
+    const amtYi = fmtNum(data.amountYi ?? 0);
+    const dispName = data.name || state.quotes[data.symbol]?.name || state.klineModalName || data.symbol || '—';
     const dispCode = data.code || String(data.symbol || '').slice(2);
     const dispBoard = data.board || state.quotes[data.symbol]?.board || '';
-    const vfTag = vf?.projectedAmountYi > 0
-      ? ` · 预估${vf.projectedAmountYi.toFixed(2)}亿${vf.paceRatio !== null ? ` (${vf.status} ${vf.paceRatio.toFixed(2)}x)` : ''}`
+    const vfTag = isFiniteNum(vf?.projectedAmountYi) && Number(vf.projectedAmountYi) > 0
+      ? ` · 预估${fmtNum(vf.projectedAmountYi)}亿${isFiniteNum(vf.paceRatio) ? ` (${vf.status || '—'} ${fmtNum(vf.paceRatio)}x)` : ''}`
       : '';
-    titleEl.textContent = `${dispName} (${dispCode})${dispBoard ? ` · ${dispBoard}` : ''} · ¥${fmtNum(data.price)} (${sign}${fmtNum(pct)}%) · 成交${amtYi}亿${vfTag}`;
+    titleEl.textContent = `${dispName} (${dispCode})${dispBoard ? ` · ${dispBoard}` : ''} · ¥${fmtNum(data.price)} (${pct !== null ? `${sign}${fmtNum(pct)}%` : '—'}) · 成交${amtYi}亿${vfTag}`;
   }
 
   const isAmt = state.orderbookUnit === 'amt';
   const fmtAmt = a => {
-    const n = Number(a) || 0;
+    if (!isFiniteNum(a)) return '—';
+    const n = Number(a);
     if (n >= 1e8) return `${(n / 1e8).toFixed(2)}亿`;
     if (n >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
     if (n > 0) return `${Math.round(n)}`;
-    return '--';
+    return '—';
   };
   const fmtHands = v => {
-    const n = Number(v) || 0;
+    if (!isFiniteNum(v)) return '—';
+    const n = Number(v);
     const abs = Math.abs(n);
     if (abs >= 100000) return `${(n / 10000).toFixed(1)}万`;
     if (abs >= 10000) return `${(n / 10000).toFixed(2)}万`;
     return `${Math.round(n)}`;
   };
 
-  const levelVal = lv => (isAmt ? (lv.price || 0) * (lv.vol || 0) * 100 : (lv.vol || 0));
+  const levelVal = lv => (isAmt ? (Number(lv?.price) || 0) * (Number(lv?.vol) || 0) * 100 : (Number(lv?.vol) || 0));
   const maxVal = Math.max(1, ...(data.asks || []).map(levelVal), ...(data.bids || []).map(levelVal));
   const pCls = p => p > prevClose ? 'up' : p < prevClose ? 'down' : 'flat';
-  const imb = data.imbalancePct || 0;
-  const imbCls = imb >= 0 ? 'up-text' : 'down-text';
-  const orderDiff = Number.isFinite(data.orderDiff) ? data.orderDiff : ((data.bidSum || 0) - (data.askSum || 0));
+  const imb = isFiniteNum(data.imbalancePct) ? Number(data.imbalancePct) : null;
+  const imbCls = imb === null ? 'muted' : imb >= 0 ? 'up-text' : 'down-text';
+  const orderDiff = isFiniteNum(data.orderDiff) ? Number(data.orderDiff) : ((Number(data.bidSum) || 0) - (Number(data.askSum) || 0));
   const diffCls = orderDiff >= 0 ? 'up-text' : 'down-text';
   const outerVol = Number(data.outerVol) || 0;
   const innerVol = Number(data.innerVol) || 0;
@@ -3754,11 +3790,12 @@ function renderOrderbookPanel(panel, data) {
     const label = `卖${5 - idx}`;
     const val = levelVal(lv);
     const w = val > 0 ? Math.min(100, Math.round((val / maxVal) * 100)) : 0;
-    const disp = lv.vol > 0 ? (isAmt ? fmtAmt(val) : lv.vol) : '--';
+    const lvPrice = isFiniteNum(lv?.price) && Number(lv.price) > 0 ? Number(lv.price) : null;
+    const disp = Number(lv?.vol) > 0 ? (isAmt ? fmtAmt(val) : lv.vol) : '—';
     return `
       <div class="ob-row ask">
         <span class="ob-lvl muted">${label}</span>
-        <span class="ob-price mono ${lv.price > 0 ? pCls(lv.price) : 'muted'}">${lv.price > 0 ? lv.price.toFixed(2) : '--'}</span>
+        <span class="ob-price mono ${lvPrice !== null ? pCls(lvPrice) : 'muted'}">${lvPrice !== null ? lvPrice.toFixed(2) : '—'}</span>
         <span class="ob-vol mono"><span class="ob-bar ask-bar" style="width:${w}%"></span><span class="ob-vol-num">${disp}</span></span>
       </div>
     `;
@@ -3768,11 +3805,12 @@ function renderOrderbookPanel(panel, data) {
     const label = `买${idx + 1}`;
     const val = levelVal(lv);
     const w = val > 0 ? Math.min(100, Math.round((val / maxVal) * 100)) : 0;
-    const disp = lv.vol > 0 ? (isAmt ? fmtAmt(val) : lv.vol) : '--';
+    const lvPrice = isFiniteNum(lv?.price) && Number(lv.price) > 0 ? Number(lv.price) : null;
+    const disp = Number(lv?.vol) > 0 ? (isAmt ? fmtAmt(val) : lv.vol) : '—';
     return `
       <div class="ob-row bid">
         <span class="ob-lvl muted">${label}</span>
-        <span class="ob-price mono ${lv.price > 0 ? pCls(lv.price) : 'muted'}">${lv.price > 0 ? lv.price.toFixed(2) : '--'}</span>
+        <span class="ob-price mono ${lvPrice !== null ? pCls(lvPrice) : 'muted'}">${lvPrice !== null ? lvPrice.toFixed(2) : '—'}</span>
         <span class="ob-vol mono"><span class="ob-bar bid-bar" style="width:${w}%"></span><span class="ob-vol-num">${disp}</span></span>
       </div>
     `;
@@ -3781,48 +3819,53 @@ function renderOrderbookPanel(panel, data) {
   const ticksHtml = (data.ticks || []).length
     ? data.ticks.map(t => {
         const sCls = t.side === 'B' ? 'up-text' : t.side === 'S' ? 'down-text' : 'muted';
-        const tDisp = isAmt ? fmtAmt((t.price || 0) * (t.vol || 0) * 100) : t.vol;
+        const tPrice = isFiniteNum(t.price) ? Number(t.price) : null;
+        const tDisp = isAmt ? fmtAmt((tPrice || 0) * (Number(t.vol) || 0) * 100) : (t.vol ?? '—');
         return `
           <div class="ob-tick-row mono">
-            <span class="muted">${esc(t.time)}</span>
-            <span class="${pCls(t.price)}">${t.price.toFixed(2)}</span>
-            <span class="${sCls}">${tDisp} ${esc(t.side)}</span>
+            <span class="muted">${esc(t.time || '—')}</span>
+            <span class="${tPrice !== null ? pCls(tPrice) : 'muted'}">${tPrice !== null ? tPrice.toFixed(2) : '—'}</span>
+            <span class="${sCls}">${tDisp} ${esc(t.side || '')}</span>
           </div>
         `;
       }).join('')
     : '<div class="muted" style="font-size:11px;padding:6px 0;">暂无逐笔成交</div>';
 
-  const vfCls = vf?.pacePct > 0 ? 'up-text' : vf?.pacePct < 0 ? 'down-text' : 'muted';
-  const vfSign = vf?.pacePct >= 0 ? '+' : '';
+  const vfPacePct = isFiniteNum(vf?.pacePct) ? Number(vf.pacePct) : null;
+  const vfCls = vfPacePct === null ? 'muted' : vfPacePct > 0 ? 'up-text' : vfPacePct < 0 ? 'down-text' : 'muted';
+  const vfSign = vfPacePct !== null && vfPacePct >= 0 ? '+' : '';
   const vfBlock = vf
     ? `
     <div class="ob-section-head" style="margin-top:8px;">
       <span>预估全天 / 放缩量</span>
-      <span class="mono ${vfCls}">${esc(vf.status)}${vf.paceRatio !== null ? ` ${vf.paceRatio.toFixed(2)}x (${vfSign}${vf.pacePct}%)` : ''}</span>
+      <span class="mono ${vfCls}">${esc(vf.status || '—')}${isFiniteNum(vf.paceRatio) ? ` ${fmtNum(vf.paceRatio)}x${vfPacePct !== null ? ` (${vfSign}${vfPacePct}%)` : ''}` : ''}</span>
     </div>
     <div class="muted mono" style="font-size:11px;padding:3px 0 2px;display:flex;justify-content:space-between;">
-      <span>预估 ${vf.projectedAmountYi.toFixed(2)}亿 (${(vf.projectedVol / 10000).toFixed(1)}万手)</span>
-      <span>${vf.vs5dRatio ? `5日均 ${vf.vs5dRatio.toFixed(2)}x` : ''}</span>
+      <span>预估 ${isFiniteNum(vf.projectedAmountYi) ? `${fmtNum(vf.projectedAmountYi)}亿` : '—'} (${isFiniteNum(vf.projectedVol) ? `${(Number(vf.projectedVol) / 10000).toFixed(1)}万手` : '—'})</span>
+      <span>${isFiniteNum(vf.vs5dRatio) && Number(vf.vs5dRatio) > 0 ? `5日均 ${fmtNum(vf.vs5dRatio)}x` : ''}</span>
     </div>
     `
     : '';
 
-  const bidTotalAmt = (data.bids || []).reduce((s, lv) => s + (lv.price || 0) * (lv.vol || 0) * 100, 0);
-  const askTotalAmt = (data.asks || []).reduce((s, lv) => s + (lv.price || 0) * (lv.vol || 0) * 100, 0);
+  const bidTotalAmt = (data.bids || []).reduce((s, lv) => s + (Number(lv?.price) || 0) * (Number(lv?.vol) || 0) * 100, 0);
+  const askTotalAmt = (data.asks || []).reduce((s, lv) => s + (Number(lv?.price) || 0) * (Number(lv?.vol) || 0) * 100, 0);
   const bookSummary = isAmt
     ? `买${fmtAmt(bidTotalAmt)} / 卖${fmtAmt(askTotalAmt)}`
     : `买${fmtHands(data.bidSum || 0)} / 卖${fmtHands(data.askSum || 0)}`;
 
   const ls = data.limitSeal;
+  const sealAmtTxt = isFiniteNum(ls?.sealAmountWan)
+    ? (Number(ls.sealAmountWan) >= 10000 ? `${(Number(ls.sealAmountWan) / 10000).toFixed(2)}亿` : `${ls.sealAmountWan}万`)
+    : '—';
   const sealBlock = ls?.isSealed
     ? `
     <div class="ob-section-head" style="margin-top:8px;">
       <span>🔒 涨停封板监控</span>
-      <span class="mono up-text">${ls.sealAmountWan >= 10000 ? `${(ls.sealAmountWan / 10000).toFixed(2)}亿` : `${ls.sealAmountWan}万`}</span>
+      <span class="mono up-text">${sealAmtTxt}</span>
     </div>
     <div class="muted mono" style="font-size:11px;padding:3px 0 2px;display:flex;justify-content:space-between;">
-      <span>封成比 ${ls.sealRatioToTurnover ?? '--'}</span>
-      <span>封流比 ${ls.sealCapRatioPct !== null && ls.sealCapRatioPct !== undefined ? ls.sealCapRatioPct + '%' : '--'}</span>
+      <span>封成比 ${ls.sealRatioToTurnover ?? '—'}</span>
+      <span>封流比 ${isFiniteNum(ls.sealCapRatioPct) ? ls.sealCapRatioPct + '%' : '—'}</span>
     </div>
     `
     : '';
@@ -3864,18 +3907,20 @@ function renderOrderbookPanel(panel, data) {
     const curSym = data?.symbol || state.klineModalSymbol;
     const peerRowsHtml = peers.length
       ? peers.map(p => {
-          const chgCls = p.changePct > 0 ? 'up-text' : p.changePct < 0 ? 'down-text' : 'muted';
-          const chgSign = p.changePct >= 0 ? '+' : '';
-          const spd = p.speed5mPct;
-          const spdCls = spd > 0 ? 'up-text' : spd < 0 ? 'down-text' : 'muted';
-          const spdTxt = spd !== null && spd !== undefined ? `${spd >= 0 ? '+' : ''}${spd.toFixed(2)}%` : '--';
-          const turnTxt = p.turnoverRate !== null && p.turnoverRate !== undefined ? `${Number(p.turnoverRate).toFixed(1)}%` : '--';
+          const pPct = isFiniteNum(p.changePct) ? Number(p.changePct) : null;
+          const chgCls = pPct === null ? 'muted' : pPct > 0 ? 'up-text' : pPct < 0 ? 'down-text' : 'muted';
+          const chgSign = pPct !== null && pPct >= 0 ? '+' : '';
+          const spd = isFiniteNum(p.speed5mPct) ? Number(p.speed5mPct) : null;
+          const spdCls = spd === null ? 'muted' : spd > 0 ? 'up-text' : spd < 0 ? 'down-text' : 'muted';
+          const spdTxt = spd !== null ? `${spd >= 0 ? '+' : ''}${spd.toFixed(2)}%` : '—';
+          const turnTxt = isFiniteNum(p.turnoverRate) ? `${Number(p.turnoverRate).toFixed(1)}%` : '—';
+          const pPrice = isFiniteNum(p.price) ? Number(p.price) : null;
           const isCur = p.symbol === curSym;
           return `
-            <div class="ob-peer-row ${isCur ? 'current' : ''}" data-peer-sym="${esc(p.symbol)}" data-peer-name="${esc(p.name)}" title="点击切换至 ${esc(p.name)}">
-              <span class="ob-peer-name">${esc(p.name)}</span>
-              <span class="mono ${chgCls}">${Number(p.price).toFixed(p.price < 10 ? 3 : 2)}</span>
-              <span class="mono ${chgCls}">${chgSign}${Number(p.changePct).toFixed(2)}%</span>
+            <div class="ob-peer-row ${isCur ? 'current' : ''}" data-peer-sym="${esc(p.symbol)}" data-peer-name="${esc(p.name || '—')}" title="点击切换至 ${esc(p.name || '—')}">
+              <span class="ob-peer-name">${esc(p.name || '—')}</span>
+              <span class="mono ${chgCls}">${pPrice !== null ? pPrice.toFixed(pPrice < 10 ? 3 : 2) : '—'}</span>
+              <span class="mono ${chgCls}">${pPct !== null ? `${chgSign}${pPct.toFixed(2)}%` : '—'}</span>
               <span class="mono ${spdCls}">${spdTxt}</span>
               <span class="mono muted">${turnTxt}</span>
             </div>
@@ -3931,7 +3976,7 @@ function renderOrderbookPanel(panel, data) {
     <div class="ob-metrics-grid">
       <div class="ob-metric-item">
         <span class="muted">委比</span>
-        <span class="mono ${imbCls}">${imb >= 0 ? '+' : ''}${imb.toFixed(1)}%</span>
+        <span class="mono ${imbCls}">${imb !== null ? `${imb >= 0 ? '+' : ''}${imb.toFixed(1)}%` : '—'}</span>
       </div>
       <div class="ob-metric-item">
         <span class="muted">委差</span>
@@ -4044,8 +4089,8 @@ function renderQuoteStockSidebar() {
 
   const renderItem = (sym, fallbackName, isHeld = false) => {
     const q = state.quotes[sym];
-    const hasPrice = q && q.source !== 'no_data' && Number.isFinite(q.price);
-    const name = q?.name || fallbackName || sym;
+    const hasPrice = q && q.source !== 'no_data' && isFiniteNum(q.price);
+    const name = q?.name || fallbackName || sym || '—';
     const cls = hasPrice ? dirClass(q.changePct) : 'muted';
     const activeCls = state.klineModalSymbol === sym ? 'active' : '';
     return `
@@ -4055,11 +4100,11 @@ function renderQuoteStockSidebar() {
             ${isHeld ? '<span class="holding-pin-badge">持</span>' : ''}
             <span>${esc(name)}</span>
           </div>
-          <div class="quote-stock-code mono">${esc(sym.slice(2).toUpperCase())}</div>
+          <div class="quote-stock-code mono">${esc(String(sym || '').slice(2).toUpperCase() || '—')}</div>
         </div>
         <div class="quote-stock-right mono ${cls}">
-          <div><strong>${hasPrice ? fmtNum(q.price) : '--'}</strong></div>
-          <div style="font-size:11px;">${hasPrice ? fmtPct(q.changePct) : '--'}</div>
+          <div><strong>${hasPrice ? fmtNum(q.price) : '—'}</strong></div>
+          <div style="font-size:11px;">${hasPrice ? fmtPct(q.changePct) : '—'}</div>
         </div>
       </div>
     `;
@@ -4246,17 +4291,19 @@ async function loadAndRenderKlineModal(symbol, period) {
     const ind = analysis.indicators || {};
 
     if (q) {
-      const sign = q.changePct >= 0 ? '+' : '';
-      const amtYi = ((q.amount || 0) / 1e8).toFixed(2);
+      const sign = isFiniteNum(q.changePct) && Number(q.changePct) >= 0 ? '+' : '';
+      const amtYi = isFiniteNum(q.amount) ? (Number(q.amount) / 1e8).toFixed(2) : '—';
       document.getElementById('kline-modal-title').textContent =
-        `${q.name} (${q.code}) · ${q.board} · ¥${fmtNum(q.price)} (${sign}${fmtNum(q.changePct)}%) · 成交${amtYi}亿`;
+        `${q.name || '—'} (${q.code || '—'}) · ${q.board || '—'} · ¥${fmtNum(q.price)} (${isFiniteNum(q.changePct) ? `${sign}${fmtNum(q.changePct)}%` : '—'}) · 成交${amtYi}亿`;
     }
 
     const activeSource = isIntraday && intraData ? intraData.source : data.source;
     const sourceTag = activeSource === 'eastmoney' ? '真实行情(东方财富)' : activeSource === 'tencent' ? '真实K线(腾讯)' : activeSource === 'sina' ? '真实K线(新浪)' : '模拟数据(离线)';
     const periodLabel = isIntraday ? '分时' : period === '101' ? '日线' : period === '120' ? '2小时' : period + '分钟';
+    const scoreTxt = isFiniteNum(analysis.score) ? `${Number(analysis.score) > 0 ? '+' : ''}${analysis.score}` : '—';
+    klineLastOkStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     document.getElementById('kline-modal-sub').textContent =
-      `[${sourceTag}] 周期: ${periodLabel} · 综合判断: ${analysis.action || '观望'} (${analysis.score > 0 ? '+' : ''}${analysis.score || 0}) · ${(analysis.reasons || []).join('；')}`;
+      `[${sourceTag}] 周期: ${periodLabel} · 综合判断: ${analysis.action || '观望'} (${scoreTxt}) · ${(analysis.reasons || []).join('；')}`;
 
     klineLastLoadedKey = loadKey;
     state.klineLastData = isIntraday && intraData ? intraData : data;
@@ -4264,13 +4311,13 @@ async function loadAndRenderKlineModal(symbol, period) {
     rerenderCurrentChartPro();
 
     document.getElementById('kline-signal-details').innerHTML = `
-      <div class="ind-card"><div class="ind-label">MA5 / MA10 / MA20</div><div class="ind-val mono">${esc(ind.ma5 ?? '--')} / ${esc(ind.ma10 ?? '--')} / ${esc(ind.ma20 ?? '--')}</div></div>
-      <div class="ind-card"><div class="ind-label">RSI (6 / 14)</div><div class="ind-val mono">${esc(ind.rsi6 ?? '--')} / ${esc(ind.rsi14 ?? ind.rsi12 ?? '--')}</div></div>
-      <div class="ind-card"><div class="ind-label">MACD (DIF / DEA)</div><div class="ind-val mono">${esc(ind.macdDif ?? '--')} / ${esc(ind.macdDea ?? '--')}</div></div>
-      <div class="ind-card"><div class="ind-label">量比 / 布林中轨</div><div class="ind-val mono">${esc(ind.volRatio ?? '--')} / ${esc(ind.bollMid ?? '--')}</div></div>
-      <div class="ind-card"><div class="ind-label">日内 VWAP / 偏离</div><div class="ind-val mono">${esc(ind.vwap ?? '--')} (${ind.vwapDevPct !== null && ind.vwapDevPct !== undefined ? (ind.vwapDevPct >= 0 ? '+' : '') + esc(ind.vwapDevPct) + '%' : '--'})</div></div>
-      <div class="ind-card"><div class="ind-label">达瓦斯箱体 (位置)</div><div class="ind-val mono">${esc(ind.boxLow ?? '--')}~${esc(ind.boxHigh ?? '--')} (${esc(ind.boxPos ?? '--')}%)</div></div>
-      <div class="ind-card"><div class="ind-label">Tick资金流向 / 委比</div><div class="ind-val mono">${ind.tickFlowRatio !== null && ind.tickFlowRatio !== undefined ? Math.round(ind.tickFlowRatio * 100) + '%' : '--'} / ${esc(ind.orderImbalance ?? '--')}</div></div>
+      <div class="ind-card"><div class="ind-label">MA5 / MA10 / MA20</div><div class="ind-val mono">${esc(ind.ma5 ?? '—')} / ${esc(ind.ma10 ?? '—')} / ${esc(ind.ma20 ?? '—')}</div></div>
+      <div class="ind-card"><div class="ind-label">RSI (6 / 14)</div><div class="ind-val mono">${esc(ind.rsi6 ?? '—')} / ${esc(ind.rsi14 ?? ind.rsi12 ?? '—')}</div></div>
+      <div class="ind-card"><div class="ind-label">MACD (DIF / DEA)</div><div class="ind-val mono">${esc(ind.macdDif ?? '—')} / ${esc(ind.macdDea ?? '—')}</div></div>
+      <div class="ind-card"><div class="ind-label">量比 / 布林中轨</div><div class="ind-val mono">${esc(ind.volRatio ?? '—')} / ${esc(ind.bollMid ?? '—')}</div></div>
+      <div class="ind-card"><div class="ind-label">日内 VWAP / 偏离</div><div class="ind-val mono">${esc(ind.vwap ?? '—')} (${isFiniteNum(ind.vwapDevPct) ? (Number(ind.vwapDevPct) >= 0 ? '+' : '') + esc(ind.vwapDevPct) + '%' : '—'})</div></div>
+      <div class="ind-card"><div class="ind-label">达瓦斯箱体 (位置)</div><div class="ind-val mono">${esc(ind.boxLow ?? '—')}~${esc(ind.boxHigh ?? '—')} (${esc(ind.boxPos ?? '—')}%)</div></div>
+      <div class="ind-card"><div class="ind-label">Tick资金流向 / 委比</div><div class="ind-val mono">${isFiniteNum(ind.tickFlowRatio) ? Math.round(Number(ind.tickFlowRatio) * 100) + '%' : '—'} / ${esc(ind.orderImbalance ?? '—')}</div></div>
       <div class="ind-card"><div class="ind-label">盘口结构</div><div class="ind-val">${ind.marketMakerSymmetric ? '做市商双边报价' : '常规撮合盘口'}</div></div>
       <div class="ind-card"><div class="ind-label">量价风控 (VSA/BOLL)</div><div class="ind-val" title="${esc(ind.riskAlert?.detail || '量价与布林带结构正常')}">${esc(ind.riskAlert?.label || '🟢 正常')}</div></div>
     `;
@@ -4281,9 +4328,10 @@ async function loadAndRenderKlineModal(symbol, period) {
     state.klineLastData = null;
     state.klineOverlayData = null;
     const errMsg = err?.message || '请求失败';
-    document.getElementById('kline-modal-sub').textContent = `K 线加载失败：${errMsg}`;
+    const lastOkNote = klineLastOkStr ? `（上次成功 ${klineLastOkStr}）` : '';
+    document.getElementById('kline-modal-sub').textContent = `K 线加载失败：${errMsg}${lastOkNote}`;
     const box = document.getElementById('kline-chart-container');
-    if (box) box.innerHTML = `<div class="empty-state">K 线加载失败 (${esc(errMsg)})</div>`;
+    if (box) box.innerHTML = `<div class="empty-state">K 线加载失败 (${esc(errMsg)}${esc(lastOkNote)})</div>`;
   }
 }
 
@@ -4329,7 +4377,7 @@ function renderCandlestickSvg(bars, analysis) {
     const p = minP + (span * g) / 4;
     const y = toY(p);
     svg += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(148,163,184,0.12)" stroke-dasharray="3,3"/>`;
-    svg += `<text x="${w - padR + 5}" y="${y + 4}" fill="#94a3b8" font-size="10" class="mono">${p.toFixed(maxP < 20 ? 3 : 2)}</text>`;
+    svg += `<text x="${w - padR + 5}" y="${y + 4}" fill="#94a3b8" font-size="10" class="mono">${fmtNum(p, maxP < 20 ? 3 : 2)}</text>`;
   }
 
   // Darvas Box upper/lower bounds & VWAP reference line
@@ -4384,9 +4432,9 @@ function renderCandlestickSvg(bars, analysis) {
   }
 
   // Time axis labels
-  const firstT = String(bars[0]?.time || '').slice(5, 16);
-  const midT = String(bars[Math.floor(bars.length / 2)]?.time || '').slice(5, 16);
-  const lastT = String(bars[bars.length - 1]?.time || '').slice(5, 16);
+  const firstT = String(bars[0]?.time || '').slice(5, 16) || '—';
+  const midT = String(bars[Math.floor(bars.length / 2)]?.time || '').slice(5, 16) || '—';
+  const lastT = String(bars[bars.length - 1]?.time || '').slice(5, 16) || '—';
   svg += `<text x="${padL}" y="${h - 4}" fill="#64748b" font-size="9" class="mono">${esc(firstT)}</text>`;
   svg += `<text x="${(padL + w - padR) / 2}" y="${h - 4}" text-anchor="middle" fill="#64748b" font-size="9" class="mono">${esc(midT)}</text>`;
   svg += `<text x="${w - padR}" y="${h - 4}" text-anchor="end" fill="#64748b" font-size="9" class="mono">${esc(lastT)}</text>`;
