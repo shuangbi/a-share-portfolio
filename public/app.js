@@ -510,6 +510,7 @@ let quotesLastOkStr = '';
 let signalsFetchSeq = 0;
 let signalsLastFailed = false;
 let macroFetchSeq = 0;
+let linkageFetchSeq = 0;
 let indexSparkFetchSeq = 0;
 let orderbookFetchSeq = 0;
 let lastOrderbookSymbol = null;
@@ -4605,6 +4606,154 @@ function renderCandlestickSvg(bars, analysis) {
 }
 
 // --- Boot ---
+function formatLinkageAsOf(asOf) {
+  if (!asOf) return '待更新';
+  const dt = new Date(asOf);
+  if (Number.isNaN(dt.getTime())) return String(asOf).slice(0, 19);
+  return dt.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function buildIntradayConsistencyHtml(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const specs = [
+    { id: 'CN00Y', label: 'A50', inverse: false },
+    { id: 'HSTECH', label: '恒科', inverse: false },
+    { id: 'USDCNH', label: 'USDCNH', inverse: true }
+  ];
+  const byId = new Map(list.map(a => [String(a?.id || '').toUpperCase(), a]));
+  const chips = [];
+  let warm = 0;
+  let cold = 0;
+  let validCount = 0;
+
+  for (const sp of specs) {
+    const a = byId.get(sp.id);
+    if (!a || !isFiniteNum(a.changePct)) {
+      chips.push(`<span class="linkage-check-chip flat">${esc(sp.label)} 缺失</span>`);
+      continue;
+    }
+    validCount += 1;
+    const pct = Number(a.changePct);
+    const dir = Math.abs(pct) < 0.05
+      ? 'flat'
+      : (sp.inverse ? (pct > 0 ? 'cold' : 'warm') : (pct > 0 ? 'warm' : 'cold'));
+    if (dir === 'warm') warm += 1;
+    else if (dir === 'cold') cold += 1;
+    const cls = dir === 'warm' ? 'up-text' : dir === 'cold' ? 'down-text' : 'flat';
+    chips.push(`<span class="linkage-check-chip ${cls}">${esc(sp.label)} ${esc(fmtPct(pct))}</span>`);
+  }
+
+  let verdict = '印证样本不足';
+  let verdictCls = 'flat';
+  if (validCount >= 2) {
+    if (warm > 0 && cold > 0) {
+      verdict = '信号分化';
+      verdictCls = 'flat';
+    } else if (warm >= 2) {
+      verdict = '一致偏暖';
+      verdictCls = 'up-text';
+    } else if (cold >= 2) {
+      verdict = '一致偏冷';
+      verdictCls = 'down-text';
+    } else {
+      verdict = '方向待明';
+      verdictCls = 'flat';
+    }
+  }
+
+  return `<span class="linkage-consistency">盘中印证 <strong class="${verdictCls}">${esc(verdict)}</strong> ${chips.join('')}</span>`;
+}
+
+function renderLinkageSignalBar(data) {
+  const bar = document.getElementById('linkage-signal-bar');
+  if (!bar) return;
+  if (!data || typeof data !== 'object' || typeof data.sentiment !== 'string') {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+
+  const modeLabels = {
+    preopen: '盘前情绪',
+    intraday: '盘中印证',
+    holiday: '休市参考',
+    afterhours: '盘后参考'
+  };
+  const sentimentClassMap = {
+    偏暖: 'sentiment-warm',
+    偏冷: 'sentiment-cold',
+    中性: 'sentiment-neutral',
+    数据不足: 'sentiment-insufficient'
+  };
+
+  const mode = typeof data.mode === 'string' ? data.mode : 'preopen';
+  const modeLabel = modeLabels[mode] || '隔夜联动';
+  const sentiment = data.sentiment;
+  const sentCls = sentimentClassMap[sentiment] || 'sentiment-neutral';
+  const reasons = Array.isArray(data.reasons) ? data.reasons.filter(r => typeof r === 'string' && r.trim()) : [];
+  const missingReasons = reasons.filter(r => r.startsWith('缺失'));
+  const normalReasons = reasons.filter(r => !r.startsWith('缺失'));
+  const shownReasons = normalReasons.slice(0, 4);
+  const moreCount = Math.max(0, normalReasons.length - shownReasons.length);
+
+  const reasonsHtml = shownReasons.map(r =>
+    `<span class="linkage-reason-pill">${esc(r)}</span>`
+  ).join('') + (moreCount > 0 ? `<span class="linkage-reason-pill muted">+${moreCount}项</span>` : '')
+    + missingReasons.map(r => `<span class="linkage-reason-pill linkage-reason-missing">${esc(r)}</span>`).join('');
+
+  const intradayHtml = mode === 'intraday' ? buildIntradayConsistencyHtml(data.assets) : '';
+  const asOfText = formatLinkageAsOf(data.asOf);
+  const disclaimerText = typeof data.disclaimer === 'string' && data.disclaimer
+    ? data.disclaimer
+    : '隔夜信号只解释开盘情绪，不代表全天方向';
+  const tooltip = reasons.length ? reasons.join('；') : disclaimerText;
+
+  bar.classList.remove('hidden');
+  bar.className = `linkage-signal-bar ${sentCls}`;
+  bar.title = tooltip;
+  bar.innerHTML = `
+    <div class="linkage-main-row">
+      <span class="linkage-mode-tag">${esc(modeLabel)}</span>
+      <span class="linkage-sentiment-pill ${esc(sentCls)}">${esc(sentiment)}</span>
+      ${intradayHtml}
+      <div class="linkage-reasons">${reasonsHtml}</div>
+    </div>
+    <div class="linkage-meta">
+      <span class="linkage-asof mono">时点 ${esc(asOfText)}</span>
+      <span class="linkage-disclaimer">${esc(disclaimerText)}</span>
+    </div>
+  `;
+}
+
+async function fetchLinkageBrief() {
+  const bar = document.getElementById('linkage-signal-bar');
+  if (!bar) return;
+  const seq = ++linkageFetchSeq;
+  try {
+    const res = await fetch('/api/macro/linkage-brief', { cache: 'no-store' });
+    if (seq !== linkageFetchSeq) return;
+    if (!res.ok) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    if (seq !== linkageFetchSeq) return;
+    renderLinkageSignalBar(data);
+  } catch {
+    if (seq !== linkageFetchSeq) return;
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+  }
+}
+
 async function init() {
   const safeRunModule = (label, fn) => {
     try {
@@ -4620,6 +4769,8 @@ async function init() {
   setInterval(updateMarketClock, 1000);
   refreshMarketSessionCache().then(() => updateMarketClock());
   setInterval(refreshMarketSessionCache, 60 * 1000);
+  fetchLinkageBrief();
+  setInterval(fetchLinkageBrief, 60 * 1000);
   safeRunModule('事件绑定', () => bindEvents());
   safeRunModule('持仓风控轮播', () => startRiskTickerTimer());
 

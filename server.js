@@ -35,6 +35,7 @@ const {
   clearMacroIncidents,
   pollMacroQuotes,
   getMacroState,
+  buildLinkageBrief,
   startMacroScheduler
 } = require('./macroMonitor');
 const { getEtfIndexVolumeMonitor, getFuturesIntraday } = require('./etfMonitor');
@@ -2126,6 +2127,11 @@ async function fetchAllAShareMedian(mode = 'auto') {
       return sendJson(res, 200, await pollMacroQuotes({ getDigestConfig: readDigestConfig }));
     }
     return sendJson(res, 200, state);
+  }
+
+  if (pathname === '/api/macro/linkage-brief' && req.method === 'GET') {
+    const state = getMacroState();
+    return sendJson(res, 200, buildLinkageBrief(state));
   }
 
   if (pathname === '/api/macro/poll' && req.method === 'POST') {

@@ -1,18 +1,49 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T09:00:00+08:00",
+  "updated_at": "2027-01-02T09:45:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "联动第一批已交付待审查（gemini/monitoring-global-linkage-assets）",
+      "status": "联动第二批已交付待审查（gemini/interface-overnight-linkage-brief）",
       "bubble": "等待审查",
-      "progress_note": "已完成任务 #27 gemini/monitoring-global-linkage-assets（联动第一批）：macroMonitor.js 新增 6 资产（DXY/US10Y/NQ/HSI/HG/BTC，候选 secid 注释标明云端东财 502 未实测、拿不到显式 no_data、绝不模拟）、每资产独立阈值（USDCNH 0.3/0.15、DXY 0.5/0.25、US10Y dailyBpThreshold=8、原油 3/1.5、黄金 1.5/0.8、BTC 5/2.5 且 alertEnabled=false、其余指数 1.5/0.8）、异动事件增补 sessionLabel/sessionNote（复用 tradingCalendar.js）、导出纯函数（resolveThresholds/isAlertEnabled/getSessionLabel/getSessionInfo/evaluateMacroQuoteTriggers/mergeMacroConfigWithDefaults/sanitizeMacroAsset 及常量）、旧配置兼容（保留顺序与旧删除、补齐新字段与 6 新资产、linkageBatch1Seeded 防删除后复活）；新增 tests/globalLinkageAssets.test.js。未运行任何 shell 命令，语法检查/单测待劳拉执行。",
+      "progress_note": "已完成任务 #28 gemini/interface-overnight-linkage-brief（联动第二批）：macroMonitor.js 新增纯函数 buildLinkageBrief(state, date, overrides) 与常量并导出；server.js 新增 GET /api/macro/linkage-brief；digestEngine.js 真接入 buildLinkageBrief 快照输出 linkage 字段与 Markdown「隔夜联动」一节并导出 buildLinkageSectionMarkdown/buildDigestMarkdown；public/index.html + public/app.js + public/styles.css 新增首页顶部盘前信号条（情绪三档配色、盘中 A50/恒科/USDCNH 一致性印证、依据条目、时点、免责小字、失败静默隐藏、XSS 转义）；新增 tests/linkageBrief.test.js。未运行任何 shell 命令、未 commit/push，语法检查/单测/浏览器 12 视图截图待劳拉执行。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-overnight-linkage-brief",
+      "title": "【联动2 #28】隔夜联动简报卡+盘前信号条（未运行 shell，测试与浏览器实测由劳拉跑）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "interface",
+      "branch": "gemini/interface-overnight-linkage-brief",
+      "changes": [
+        "macroMonitor.js：新增并导出纯函数 buildLinkageBrief(state, date, overrides) 及常量 LINKAGE_CORE_IDS/LINKAGE_HOLIDAY_EXTRA_IDS/LINKAGE_DISCLAIMER；按 getSessionInfo/tradingCalendar 映射 mode（preopen/intraday/holiday/afterhours）；取核心资产 CN00Y/USDCNH/NQ/NDX/HSTECH/HSI/KS11/DXY/US10Y（holiday 模式附加 BTC/GC00Y），剔除 no_data/sim 与无效价并在 reasons 标注缺失，有效资产<3 时 sentiment=数据不足；方向归一化计分（USDCNH/DXY/US10Y 上行=偏冷，其余上行=偏暖；|变化| 达资产阈值一半计一票，US10Y 优先按 bp 模式 ±4bp 判定并兼容仅 changePct 输入），净票>=2 偏暖、<=-2 偏冷、其余中性，不返回数值总分；固定附带 disclaimer='隔夜信号只解释开盘情绪，不代表全天方向'。",
+        "server.js：引入 buildLinkageBrief，新增 GET /api/macro/linkage-brief，直接返回 buildLinkageBrief(getMacroState())，风格与现有 macro 路由一致。",
+        "digestEngine.js：引入 macroMonitor 的 buildLinkageBrief 与 getMacroState，新增并导出 buildLinkageSectionMarkdown(linkage) 与 buildDigestMarkdown；generateDailyDigest 真接入同一快照（支持 deps.getMacroState 注入便于测试），在 report 中挂载 linkage 字段并在 Markdown 头部后插入「## 隔夜联动」一节（含时段口径、情绪、时点、依据条目、资产表与免责提示）。",
+        "public/index.html：在 #holdings-risk-ticker 下方新增首页顶部容器 #linkage-signal-bar（默认 hidden）。",
+        "public/app.js：新增 fetchLinkageBrief()、renderLinkageSignalBar()、buildIntradayConsistencyHtml()、formatLinkageAsOf()，init() 启动时及每 60s 拉取 /api/macro/linkage-brief；展示情绪三档配色（含数据不足）、依据条目（缺失条目单独虚线标签）、数据时点、免责小字；intraday 模式展示 A50/恒科/USDCNH 一致性印证；接口失败或数据异常静默隐藏不报错；所有文案经 esc() 转义。",
+        "public/styles.css：末尾沿用现有 CSS 变量补充 .linkage-signal-bar 等克制暗色样式（兼容 scheme-cn/scheme-intl、.hidden 防覆盖、窄屏自适应换行）。",
+        "tests/linkageBrief.test.js（新增）：node:test + node:assert/strict 纯函数测试，覆盖偏暖(preopen)、偏冷(preopen)、中性(intraday 分化/未达半阈值/afterhours)、数据不足(no_data/sim 剔除与空 state)、休市含 BTC/GC00Y(holiday)、US10Y ±4bp 边界与 digestEngine.buildLinkageSectionMarkdown 复用输出。"
+      ],
+      "not_changed": [
+        "未做综合打分预测数值，未改告警/webhook 推送策略",
+        "未改动 public/screenerDigest.js 简报弹窗视图（report.linkage 与 report.markdown 已真接入，前端展示可按需后续补）",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "test_cases": [
+        { "name": "偏暖(preopen)", "input": "2027-01-04 08:50, 正向资产涨 + USDCNH/DXY 跌 + US10Y -6bp + 含 BTC", "expected": "mode='preopen', sentiment='偏暖', assets=9(不含BTC/GC00Y), reasons 含资产名涨跌与偏暖标注, disclaimer 原文一致", "executed": false },
+        { "name": "偏冷(preopen)", "input": "2027-01-04 08:50, 正向资产跌 + USDCNH/DXY 涨 + US10Y +6bp", "expected": "mode='preopen', sentiment='偏冷', reasons 含 NQ/USDCNH/DXY/US10Y 偏冷标注", "executed": false },
+        { "name": "中性(intraday/afterhours)", "input": "多空抵消分化(10:15) 与 全部未达半阈值(16:30)", "expected": "分别为 mode='intraday'/sentiment='中性' 与 mode='afterhours'/sentiment='中性'，reasons 含依据与缺失/未达阈值提示", "executed": false },
+        { "name": "数据不足(no_data/sim/空state)", "input": "2有效资产 + no_data + sim，以及 null state", "expected": "剔除 no_data/sim，assets.length=2，sentiment='数据不足'，reasons 标有效不足与缺失清单；null state 不抛错", "executed": false },
+        { "name": "休市含BTC与GC00Y(holiday)", "input": "2027-01-01 10:00 元旦，CN00Y+0.2%、BTC+6.0%、GC00Y+1.2%", "expected": "mode='holiday', sentiment='偏暖', assets 含 BTC 与 GC00Y, reasons 含比特币与COMEX黄金", "executed": false },
+        { "name": "US10Y ±4bp 边界与 digest Markdown", "input": "US10Y 4.53(+3bp) vs 4.54(+4bp) + buildLinkageSectionMarkdown", "expected": "+3bp 不计票(中性)，+4bp 计冷票(偏冷)；Markdown 含 ## 隔夜联动、**偏冷**、+4bp 与免责提示", "executed": false }
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check、node --test 或无头浏览器 12 视图截图），未 commit/push。语法检查、单测与浏览器 12 视图及信号条截图待劳拉执行。"
+    },
     {
       "id": "monitoring-global-linkage-assets",
       "title": "【联动1 #27】补6资产+分资产阈值+时段标签（未运行 shell，测试由劳拉跑）",
