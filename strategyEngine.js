@@ -1,9 +1,27 @@
-const fs = require('fs');
 const path = require('path');
 const { normalizeSymbol, getBoardInfo } = require('./aShareCatalog');
+const {
+  DEFAULT_BACKUP_KEEP,
+  resolveDataDir,
+  isPlainObject,
+  backupFile,
+  atomicWriteJson,
+  readJsonSafe,
+  createCorruptDataError,
+  assertResetConfirmed
+} = require('./dataSafety');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const STRATEGIES_FILE = path.join(DATA_DIR, 'strategies.json');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getStrategiesFile(options = {}) {
+  if (options && typeof options.filePath === 'string' && options.filePath.trim()) {
+    return path.resolve(options.filePath.trim());
+  }
+  const dir = (options && typeof options.dataDir === 'string' && options.dataDir.trim())
+    ? path.resolve(options.dataDir.trim())
+    : resolveDataDir(DEFAULT_DATA_DIR);
+  return path.join(dir, 'strategies.json');
+}
 
 function getDefaultStrategyConfig() {
   return {
@@ -26,37 +44,60 @@ function getDefaultStrategyConfig() {
   };
 }
 
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+function validateStrategyConfig(raw) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, reason: '策略配置根节点必须为对象' };
+  }
+  if (raw.rsiBuy === undefined && raw.rsiSell === undefined) {
+    return { ok: false, reason: '策略配置缺少 rsiBuy/rsiSell 字段' };
+  }
+  for (const key of ['rsiBuy', 'rsiSell']) {
+    if (raw[key] !== undefined && !isPlainObject(raw[key])) {
+      return { ok: false, reason: `${key} 必须为对象` };
+    }
+    if (raw[key]?.defaults !== undefined && !isPlainObject(raw[key].defaults)) {
+      return { ok: false, reason: `${key}.defaults 必须为对象` };
+    }
+    if (raw[key]?.perStock !== undefined && !isPlainObject(raw[key].perStock)) {
+      return { ok: false, reason: `${key}.perStock 必须为对象` };
+    }
+  }
+  return { ok: true };
 }
 
-function readStrategyConfig() {
-  ensureDir();
-  if (!fs.existsSync(STRATEGIES_FILE)) {
+function readStrategyConfig(options = {}) {
+  const strategiesFile = getStrategiesFile(options);
+  const res = readJsonSafe(strategiesFile, {
+    validate: validateStrategyConfig,
+    label: '策略配置'
+  });
+  if (res.status === 'missing') {
     const def = getDefaultStrategyConfig();
-    fs.writeFileSync(STRATEGIES_FILE, JSON.stringify(def, null, 2), 'utf8');
+    atomicWriteJson(strategiesFile, def, { backup: false });
     return def;
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(STRATEGIES_FILE, 'utf8'));
-    const def = getDefaultStrategyConfig();
-    return {
-      rsiBuy: {
-        defaults: { ...def.rsiBuy.defaults, ...(parsed?.rsiBuy?.defaults || {}) },
-        perStock: parsed?.rsiBuy?.perStock || {}
-      },
-      rsiSell: {
-        defaults: { ...def.rsiSell.defaults, ...(parsed?.rsiSell?.defaults || {}) },
-        perStock: parsed?.rsiSell?.perStock || {}
-      }
-    };
-  } catch {
-    return getDefaultStrategyConfig();
+  if (!res.ok) {
+    throw createCorruptDataError('策略配置文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: strategiesFile
+    });
   }
+  const parsed = res.data;
+  const def = getDefaultStrategyConfig();
+  return {
+    rsiBuy: {
+      defaults: { ...def.rsiBuy.defaults, ...(parsed?.rsiBuy?.defaults || {}) },
+      perStock: parsed?.rsiBuy?.perStock || {}
+    },
+    rsiSell: {
+      defaults: { ...def.rsiSell.defaults, ...(parsed?.rsiSell?.defaults || {}) },
+      perStock: parsed?.rsiSell?.perStock || {}
+    }
+  };
 }
 
-function writeStrategyConfig(next) {
-  ensureDir();
+function writeStrategyConfig(next, options = {}) {
+  const strategiesFile = getStrategiesFile(options);
   const def = getDefaultStrategyConfig();
   const merged = {
     rsiBuy: {
@@ -76,15 +117,27 @@ function writeStrategyConfig(next) {
       perStock: next?.rsiSell?.perStock || {}
     }
   };
-  fs.writeFileSync(STRATEGIES_FILE, JSON.stringify(merged, null, 2), 'utf8');
+  atomicWriteJson(strategiesFile, merged, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
   return merged;
 }
 
-function resetStrategyConfig() {
+function resetStrategyConfigWithBackup(options = {}) {
+  assertResetConfirmed(options, '策略参数');
+  const strategiesFile = getStrategiesFile(options);
+  const backupRes = backupFile(strategiesFile, { maxBackups: DEFAULT_BACKUP_KEEP });
   const def = getDefaultStrategyConfig();
-  ensureDir();
-  fs.writeFileSync(STRATEGIES_FILE, JSON.stringify(def, null, 2), 'utf8');
-  return def;
+  atomicWriteJson(strategiesFile, def, { backup: false });
+  return {
+    config: def,
+    backupPath: backupRes?.backupPath || null
+  };
+}
+
+function resetStrategyConfig(options = {}) {
+  return resetStrategyConfigWithBackup(options).config;
 }
 
 function round(n, digits = 4) {
@@ -281,10 +334,12 @@ function evaluateIntradayStrategies(points, symbol, prevClose = null, config = n
 }
 
 module.exports = {
+  getStrategiesFile,
   getDefaultStrategyConfig,
   readStrategyConfig,
   writeStrategyConfig,
   resetStrategyConfig,
+  resetStrategyConfigWithBackup,
   computeRsiWilder,
   computeMacd,
   evaluateIntradayStrategies

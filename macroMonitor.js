@@ -19,12 +19,36 @@ const {
   summarizeSourceErrors,
   createHttpError
 } = require('./datasourceDiagnostics');
+const {
+  DEFAULT_BACKUP_KEEP,
+  resolveDataDir,
+  isPlainObject,
+  atomicWriteJson,
+  readJsonSafe,
+  createCorruptDataError
+} = require('./dataSafety');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const MACRO_CONFIG_FILE = path.join(DATA_DIR, 'macro-config.json');
-const MACRO_INCIDENTS_FILE = path.join(DATA_DIR, 'macro-incidents.json');
-const MACRO_DAILY_STATE_FILE = path.join(DATA_DIR, 'macro-daily-cross-state.json');
-const MACRO_LAST_GOOD_FILE = path.join(DATA_DIR, 'macro-last-good.json');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getDataDir() {
+  return resolveDataDir(DEFAULT_DATA_DIR);
+}
+
+function getMacroConfigFile() {
+  return path.join(getDataDir(), 'macro-config.json');
+}
+
+function getMacroIncidentsFile() {
+  return path.join(getDataDir(), 'macro-incidents.json');
+}
+
+function getMacroDailyStateFile() {
+  return path.join(getDataDir(), 'macro-daily-cross-state.json');
+}
+
+function getMacroLastGoodFile() {
+  return path.join(getDataDir(), 'macro-last-good.json');
+}
 
 const HISTORY_RETENTION_MS = 30 * 60 * 1000;
 const SPIKE_WINDOW_MS = 15 * 60 * 1000;
@@ -357,15 +381,17 @@ const URGENT_NEWS_KEYWORDS = [
 ];
 
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
 }
 
 function loadDailyCrossState() {
   try {
-    if (!fs.existsSync(MACRO_DAILY_STATE_FILE)) return;
-    const parsed = JSON.parse(fs.readFileSync(MACRO_DAILY_STATE_FILE, 'utf8'));
+    const file = getMacroDailyStateFile();
+    if (!fs.existsSync(file)) return;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     for (const [assetId, entry] of Object.entries(parsed)) {
       if (!assetId || !entry || typeof entry !== 'object') continue;
@@ -380,7 +406,6 @@ function loadDailyCrossState() {
 
 function saveDailyCrossState() {
   try {
-    ensureDataDir();
     const obj = {};
     for (const [assetId, entry] of dailyCrossStateMap.entries()) {
       obj[assetId] = {
@@ -388,11 +413,10 @@ function saveDailyCrossState() {
         prevClose: isValidPositivePrice(entry?.prevClose) ? entry.prevClose : null
       };
     }
-    const tmpFile = `${MACRO_DAILY_STATE_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), 'utf8');
-    fs.renameSync(tmpFile, MACRO_DAILY_STATE_FILE);
-  } catch {
-    // Non-fatal persistence failure
+    // 纯运行时状态缓存（当日阈值穿越状态），仅原子写不做滚动备份
+    atomicWriteJson(getMacroDailyStateFile(), obj, { backup: false });
+  } catch (err) {
+    console.error('[macroMonitor] Failed to save daily cross state:', err?.message || err);
   }
 }
 
@@ -400,8 +424,9 @@ loadDailyCrossState();
 
 function loadLastGoodQuotes() {
   try {
-    if (!fs.existsSync(MACRO_LAST_GOOD_FILE)) return;
-    const parsed = JSON.parse(fs.readFileSync(MACRO_LAST_GOOD_FILE, 'utf8'));
+    const file = getMacroLastGoodFile();
+    if (!fs.existsSync(file)) return;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     for (const [id, entry] of Object.entries(parsed)) {
       if (!id || !entry || typeof entry !== 'object') continue;
@@ -423,17 +448,15 @@ function loadLastGoodQuotes() {
 
 function saveLastGoodQuotes() {
   try {
-    ensureDataDir();
     const obj = {};
     for (const [id, entry] of lastGoodQuoteMap.entries()) {
       if (!id || !entry || !isValidPositivePrice(Number(entry.price))) continue;
       obj[id] = entry;
     }
-    const tmpFile = `${MACRO_LAST_GOOD_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), 'utf8');
-    fs.renameSync(tmpFile, MACRO_LAST_GOOD_FILE);
-  } catch {
-    // Non-fatal persistence failure
+    // 纯缓存（最近一次有效宏观报价快照），仅原子写不做滚动备份
+    atomicWriteJson(getMacroLastGoodFile(), obj, { backup: false });
+  } catch (err) {
+    console.error('[macroMonitor] Failed to save last-good quotes:', err?.message || err);
   }
 }
 
@@ -1163,31 +1186,33 @@ function mergeMacroConfigWithDefaults(parsed) {
 
 function readMacroConfig() {
   ensureDataDir();
-  if (!fs.existsSync(MACRO_CONFIG_FILE)) {
+  const configFile = getMacroConfigFile();
+  const res = readJsonSafe(configFile, {
+    validate: isPlainObject,
+    label: '宏观监控配置'
+  });
+  if (res.status === 'missing') {
     const fresh = {
       ...DEFAULT_MACRO_CONFIG,
       linkageBatch1Seeded: true,
       linkageKs11Seeded: true,
       assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
     };
-    fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(fresh, null, 2), 'utf8');
+    atomicWriteJson(configFile, fresh, { backup: false });
     return fresh;
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(MACRO_CONFIG_FILE, 'utf8'));
-    return mergeMacroConfigWithDefaults(parsed);
-  } catch {
-    return {
-      ...DEFAULT_MACRO_CONFIG,
-      linkageBatch1Seeded: true,
-      linkageKs11Seeded: true,
-      assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
-    };
+  if (!res.ok) {
+    throw createCorruptDataError('宏观监控配置文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: configFile
+    });
   }
+  return mergeMacroConfigWithDefaults(res.data);
 }
 
 function writeMacroConfig(input) {
   ensureDataDir();
+  const configFile = getMacroConfigFile();
   const prev = readMacroConfig();
   const assets = Array.isArray(input.assets)
     ? input.assets.map(sanitizeMacroAsset).filter(Boolean)
@@ -1206,7 +1231,10 @@ function writeMacroConfig(input) {
     linkageKs11Seeded: true,
     assets: assets.length > 0 ? assets : prev.assets
   };
-  fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
+  atomicWriteJson(configFile, next, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
   return next;
 }
 
@@ -1248,18 +1276,27 @@ function toggleMacroAssetPin(idOrSecid) {
 
 function readMacroIncidents() {
   ensureDataDir();
-  if (!fs.existsSync(MACRO_INCIDENTS_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(MACRO_INCIDENTS_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  const incidentsFile = getMacroIncidentsFile();
+  const res = readJsonSafe(incidentsFile, {
+    validate: Array.isArray,
+    label: '宏观异动记录'
+  });
+  if (res.status === 'missing') return [];
+  if (!res.ok) {
+    throw createCorruptDataError('宏观异动记录文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: incidentsFile
+    });
   }
+  return res.data;
 }
 
 function writeMacroIncidents(list) {
   ensureDataDir();
-  fs.writeFileSync(MACRO_INCIDENTS_FILE, JSON.stringify(list.slice(0, 100), null, 2), 'utf8');
+  atomicWriteJson(getMacroIncidentsFile(), list.slice(0, 100), {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
 }
 
 function clearMacroIncidents() {
@@ -2614,7 +2651,13 @@ function startMacroScheduler({ getDigestConfig } = {}) {
   bootTimer = setTimeout(runTick, 1500);
   pollTimer = setInterval(async () => {
     if (inFlightPoll) return;
-    const cfg = readMacroConfig();
+    let cfg;
+    try {
+      cfg = readMacroConfig();
+    } catch (err) {
+      console.error('[MacroScheduler] Failed to read macro config:', err?.message || err);
+      return;
+    }
     if (!cfg.enabled) return;
     // Respect configured pollIntervalSec dynamically
     const elapsedSec = lastPollAt ? (Date.now() - Date.parse(lastPollAt)) / 1000 : 999;

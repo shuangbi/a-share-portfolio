@@ -3,16 +3,35 @@ const path = require('path');
 const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol, getBoardInfo } = require('./aShareCatalog');
 const { readDatasourceConfig, fetchJsonWithTimeout, validateServiceUrl, getTdxAuthHeaders } = require('./dataSourceBridge');
 const { computeRsiWilder } = require('./strategyEngine');
+const {
+  DEFAULT_BACKUP_KEEP,
+  resolveDataDir,
+  atomicWriteJson,
+  readJsonSafe,
+  createCorruptDataError
+} = require('./dataSafety');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const T0_RECORDS_FILE = path.join(DATA_DIR, 't0-records.json');
-const T0_CACHE_DIR = path.join(DATA_DIR, 't0-cache');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getDataDir() {
+  return resolveDataDir(DEFAULT_DATA_DIR);
+}
+
+function getT0RecordsFile() {
+  return path.join(getDataDir(), 't0-records.json');
+}
+
+function getT0CacheDir() {
+  return path.join(getDataDir(), 't0-cache');
+}
 
 const BLIND_STOCK_POOL = BUILTIN_STOCKS.filter(s => !s.isIndex);
 
 function ensureDirs() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(T0_CACHE_DIR)) fs.mkdirSync(T0_CACHE_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const cacheDir = getT0CacheDir();
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+  if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
 }
 
 function round(n, digits = 4) {
@@ -138,7 +157,8 @@ function generateSyntheticIntraday240(symbol, prevClose, tradeDate) {
 async function loadT0IntradaySession(symbol, targetDate, fetchKlineBars) {
   ensureDirs();
   const code = symbol.slice(2);
-  const cacheFile = path.join(T0_CACHE_DIR, `${symbol}_${targetDate}.json`);
+  const t0CacheDir = getT0CacheDir();
+  const cacheFile = path.join(t0CacheDir, `${symbol}_${targetDate}.json`);
 
   if (fs.existsSync(cacheFile)) {
     try {
@@ -168,7 +188,8 @@ async function loadT0IntradaySession(symbol, targetDate, fetchKlineBars) {
         );
         if (Array.isArray(tdx.points) && tdx.points.length >= 60) {
           const payload = { points: tdx.points, tradeDate: targetDate, prevClose: null, source: 'python_tdx' };
-          fs.writeFileSync(cacheFile, JSON.stringify(payload), 'utf8');
+          // 纯缓存（做T分时行情缓存），仅原子写不做滚动备份
+          atomicWriteJson(cacheFile, payload, { spaces: 0, backup: false });
           return payload;
         }
       } catch {
@@ -207,7 +228,8 @@ async function loadT0IntradaySession(symbol, targetDate, fetchKlineBars) {
         prevClose: preClose > 0 ? preClose : null,
         source: 'eastmoney_1m'
       };
-      fs.writeFileSync(path.join(T0_CACHE_DIR, `${symbol}_${inferredDate}.json`), JSON.stringify(payload), 'utf8');
+      // 纯缓存（做T分时行情缓存），仅原子写不做滚动备份
+      atomicWriteJson(path.join(t0CacheDir, `${symbol}_${inferredDate}.json`), payload, { spaces: 0, backup: false });
       return payload;
     }
   } catch {
@@ -301,7 +323,7 @@ async function drawT0Session({ mode = 'blind', symbol = '', tradeDate = '' }, { 
 
 function listCachedT0Sessions() {
   ensureDirs();
-  const files = fs.readdirSync(T0_CACHE_DIR).filter(f => f.endsWith('.json')).sort().reverse();
+  const files = fs.readdirSync(getT0CacheDir()).filter(f => f.endsWith('.json')).sort().reverse();
   return files.slice(0, 40).map(f => {
     const base = f.replace('.json', '');
     const [symbol, tradeDate] = base.split('_');
@@ -316,21 +338,30 @@ function listCachedT0Sessions() {
 
 function readT0Records() {
   ensureDirs();
-  if (!fs.existsSync(T0_RECORDS_FILE)) {
-    fs.writeFileSync(T0_RECORDS_FILE, '[]', 'utf8');
+  const recordsFile = getT0RecordsFile();
+  const res = readJsonSafe(recordsFile, {
+    validate: Array.isArray,
+    label: '做T训练战绩'
+  });
+  if (res.status === 'missing') {
+    atomicWriteJson(recordsFile, [], { backup: false });
     return [];
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(T0_RECORDS_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  if (!res.ok) {
+    throw createCorruptDataError('做T训练战绩文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: recordsFile
+    });
   }
+  return res.data;
 }
 
 function writeT0Records(records) {
   ensureDirs();
-  fs.writeFileSync(T0_RECORDS_FILE, JSON.stringify(records, null, 2), 'utf8');
+  atomicWriteJson(getT0RecordsFile(), records, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
 }
 
 function getT0HistorySummary() {

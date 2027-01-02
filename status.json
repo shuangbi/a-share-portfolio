@@ -1,18 +1,47 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T10:55:00+08:00",
+  "updated_at": "2027-01-02T13:50:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "【#32】AIHOT 热点数据源接入已交付待审查（gemini/monitoring-aihot-hotspots）",
+      "status": "【#34】批A-1 数据安全已交付待审查（gemini/general-data-safety）",
       "bubble": "等待审查",
-      "progress_note": "已完成任务 #32 AIHOT 热点数据源接入（分支 gemini/monitoring-aihot-hotspots，基线 master 55c90c4）：新增 aihotMonitor.js（≥5分钟间隔钳制、User-Agent/Accept-Encoding 头、ETag/304 缓存、last-good stale、datasourceDiagnostics 注册、A股AI链关键词打标与相关优先排序、防御式解析与 http/https 链接校验）、datasourceDiagnostics.js（补 SOURCE_LABELS.aihot='AIHOT'）、digestEngine.js（可选附当日 AI 头条 Top3，无数据省略不报错）、server.js（新增 GET /api/aihot/hotspots 与启动调度）、public/index.html + public/app.js + public/styles.css（右侧栏新增「AI 热点 · AIHOT」卡片，含 Top10+精选、A股相关徽章、esc 转义与 http/https 校验、stale/错误展示、来源 AIHOT）、tests/aihotMonitor.test.js（假 fetch 单测）。未运行任何 shell 命令、未 commit/push，待劳拉执行语法检查、测试与验收。",
+      "progress_note": "已完成任务 #34【批A-1】数据安全（分支 gemini/general-data-safety，基线 master 6dab22b）：新增 dataSafety.js（同目录唯一 tmp+rename 原子写、fsync、readJsonSafe 缺失/损坏/非法/I/O 区分、隔离改名 .corrupt-<ts>-<seq>、N=5 滚动备份 .bak-<ts>-<seq> 失败不阻断主写、A_SHARE_DATA_DIR 动态目录注入、reset 显式确认校验）；改造 portfolioStore.js（损坏绝不回退演示数据，不自动恢复，显式报错含隔离路径与最近备份）；收敛 dataSourceBridge/digestEngine/macroMonitor/screenerEngine/strategyEngine/t0Engine/server kline cache 至 dataSafety（配置/用户数据带备份，纯缓存仅原子写）；/api/portfolio/reset 与 /api/strategies/reset 要求 {confirm:true} 并先备份后重置，前端补 confirm 弹窗与损坏横幅提示；.gitignore 补充全局 *.corrupt-*/*.bak-*/*.tmp*；新增 tests/dataSafety.test.js。未运行任何 shell 命令、未 commit/push，待劳拉执行语法检查、单测与验收。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "general-data-safety",
+      "title": "【#34】【批A-1】数据安全 I04/I39（损坏隔离+滚动备份+原子写+reset确认，未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "general",
+      "branch": "gemini/general-data-safety",
+      "changes": [
+        "dataSafety.js（新增）：统一数据安全 helper，提供 DEFAULT_BACKUP_KEEP=5、DataSafetyError、resolveDataDir(A_SHARE_DATA_DIR)、isPlainObject、listBackups/getLatestBackup（按时间戳+递增序号升序）、backupFile（复制至唯一 .bak-<ts>-<seq> 并清理最旧保留 N=5，失败仅 console.error 不阻断主写）、quarantineCorruptFile（改名为唯一 .corrupt-<ts>-<seq> 绝不覆盖/删除原文并 console.error）、atomicWriteText/atomicWriteJson（先序列化再备份再同目录唯一 .tmp-<pid>-<ts>-<rand> + fsync + rename，失败清理 tmp）、readJsonSafe（区分 missing/ok/corrupt/invalid/error，损坏/非法隔离不静默 fallback，非 ENOENT I/O 错误不误隔离）、createCorruptDataError、assertResetConfirmed。",
+        "portfolioStore.js：路径改为按 A_SHARE_DATA_DIR 或 options.dataDir/options.filePath 动态解析；新增 validatePortfolioShape；normalizeStoreShape 与 readRawStore 损坏/非法绝不回退演示数据，隔离后抛 DataSafetyError(PORTFOLIO_DATA_CORRUPT, 500) 并附 quarantinedPath/latestBackup（策略：不自动恢复，由用户手动检查/恢复）；首次运行文件不存在仍初始化演示组合；writeRawStore 改为原子写+N=5 滚动备份；新增 resetPortfolioWithBackup 并在 resetPortfolio 强制 {confirm:true}，重置前先做滚动备份。",
+        "strategyEngine.js：路径动态解析；readStrategyConfig 经 readJsonSafe 校验（缺失初始化，损坏隔离抛错）；writeStrategyConfig 原子写+N=5 滚动备份；resetStrategyConfigWithBackup/resetStrategyConfig 强制 {confirm:true} 且先备份后重置。",
+        "dataSourceBridge.js：datasource.json 收敛至 dataSafety（读缺失初始化/损坏隔离抛错，写原子写+N=5 滚动备份，动态目录注入）。",
+        "digestEngine.js：digest-config.json 收敛至 dataSafety（读缺失初始化/损坏隔离抛错，写原子写+N=5 滚动备份）；reports/*.json 与 reports/*.md 改为原子写不做滚动备份（按日期归档）；startDigestScheduler 包裹 readDigestConfig 防止未捕获异常。",
+        "macroMonitor.js：macro-config.json 与 macro-incidents.json 收敛至 dataSafety（读损坏隔离抛错，写原子写+N=5 滚动备份）；macro-daily-cross-state.json 与 macro-last-good.json 改为 atomicWriteJson(backup:false) 并注释说明纯缓存分类；startMacroScheduler 包裹 readMacroConfig 防止未捕获异常。",
+        "screenerEngine.js：screeners.json 收敛至 dataSafety（读损坏隔离抛错，写原子写+N=5 滚动备份）；last-screener-result.json 标注纯缓存（读损坏隔离返回 null，写仅原子写不做备份）。",
+        "t0Engine.js：t0-records.json 收敛至 dataSafety（读损坏隔离抛错，写原子写+N=5 滚动备份）；t0-cache/*.json 标注纯缓存（仅原子写不做备份）。",
+        "server.js：引入 dataSafety/resetPortfolioWithBackup/resetStrategyConfigWithBackup；data/klines/*.json 改为动态目录+原子写不做备份；新增 sendApiError 统一透出 500 DATA_FILE_CORRUPT/PORTFOLIO_DATA_CORRUPT 及 quarantinedPath/latestBackup/dataCorrupt；/api/portfolio/reset 与 /api/strategies/reset 要求请求体 {confirm:true}（缺失返回 400 CONFIRM_REQUIRED）并先备份后重置并返回 backupPath；portfolio/strategies 路由与 handleApi 顶层加 try/catch。",
+        "public/index.html + public/styles.css + public/app.js：首页新增 #portfolio-error-banner（深色警示横幅，损坏时显式展示隔离路径、最近可用备份与重试按钮，不白屏）；loadPortfolio 保存结构化错误状态；#btn-reset-demo 补 window.confirm 弹窗并携带 {confirm:true}（注：原代码无 confirm 弹窗）。",
+        "public/strategiesView.js：#btn-reset-str-cfg 补 window.confirm 弹窗并携带 {confirm:true}（注：原代码无 confirm 弹窗）。",
+        ".gitignore：新增 *.corrupt-*、*.bak-*、*.tmp* 全局双保险忽略规则。",
+        "tests/dataSafety.test.js（新增）：node:test + 临时目录 A_SHARE_DATA_DIR 隔离（不污染真实 data/、不打网络），覆盖首次初始化、损坏 JSON 隔离不回演示、半写截断指明备份、多种结构非法隔离、合法旧格式兼容、连续 30 次原子写无 tmp 残留与序列化失败保护、滚动备份保留 N=5 清理最旧、备份失败不阻断主写、portfolio 与 strategies reset 无确认 400 / 有确认先备份后重置、其余配置与缓存模块收敛及损坏行为。"
+      ],
+      "not_changed": [
+        "未实现自动从备份静默恢复（选择不自动恢复，仅隔离报错并指明 latestBackup 供用户手动恢复）",
+        "未修改 package.json 或新增第三方依赖",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 node --check、node --test 或浏览器实测），未 commit/push。待劳拉执行语法检查、测试与验收。"
+    },
     {
       "id": "monitoring-aihot-hotspots",
       "title": "【#32】AIHOT 热点数据源接入（Top10+精选，事件-价格双印证，未运行 shell）",

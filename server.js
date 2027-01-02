@@ -61,12 +61,18 @@ const {
   readPortfolio,
   writePortfolio,
   resetPortfolio,
+  resetPortfolioWithBackup,
   listPortfolios,
   createPortfolio,
   renamePortfolio,
   activatePortfolio,
   deletePortfolio
 } = require('./portfolioStore');
+const {
+  DataSafetyError,
+  resolveDataDir,
+  atomicWriteJson
+} = require('./dataSafety');
 const {
   readDatasourceConfig,
   writeDatasourceConfig,
@@ -106,6 +112,7 @@ const {
   readStrategyConfig,
   writeStrategyConfig,
   resetStrategyConfig,
+  resetStrategyConfigWithBackup,
   evaluateIntradayStrategies
 } = require('./strategyEngine');
 const {
@@ -1013,8 +1020,12 @@ function aggregate60mTo120m(bars60, count = 60) {
   return out.slice(-count);
 }
 
-const KLINE_DIR = path.join(__dirname, 'data', 'klines');
+const DEFAULT_KLINE_DIR = path.join(__dirname, 'data', 'klines');
 const CORE_INDEX_SET = new Set(['sh000001', 'sz399001', 'sz399006', 'sh000688', 'sh000300', 'sh000016', 'sh000680']);
+
+function getKlineDir() {
+  return path.join(resolveDataDir(path.join(__dirname, 'data')), 'klines');
+}
 
 function isWatchOrHeldSymbol(symbol) {
   if (!symbol) return false;
@@ -1030,7 +1041,7 @@ function isWatchOrHeldSymbol(symbol) {
 }
 
 function getKlineCachePath(symbol, period) {
-  return path.join(KLINE_DIR, `${symbol}_${period}.json`);
+  return path.join(getKlineDir(), `${symbol}_${period}.json`);
 }
 
 function readCachedKlines(symbol, period) {
@@ -1048,7 +1059,8 @@ function mergeAndPersistKlines(symbol, period, freshBars, source) {
   if (!Array.isArray(freshBars) || freshBars.length < 10 || source === 'sim') return freshBars;
   if (!isWatchOrHeldSymbol(symbol)) return freshBars;
   try {
-    if (!fs.existsSync(KLINE_DIR)) fs.mkdirSync(KLINE_DIR, { recursive: true });
+    const klineDir = getKlineDir();
+    if (!fs.existsSync(klineDir)) fs.mkdirSync(klineDir, { recursive: true });
     let cached = readCachedKlines(symbol, period);
     const freshMap = new Map(freshBars.map(b => [String(b.time), b]));
 
@@ -1084,7 +1096,8 @@ function mergeAndPersistKlines(symbol, period, freshBars, source) {
       .sort((a, b) => String(a.time).localeCompare(String(b.time)))
       .slice(-5000);
 
-    fs.writeFileSync(getKlineCachePath(symbol, period), JSON.stringify(merged), 'utf8');
+    // 纯缓存（K线本地缓存），仅原子写不做滚动备份
+    atomicWriteJson(getKlineCachePath(symbol, period), merged, { spaces: 0, backup: false });
     return merged;
   } catch {
     return freshBars;
@@ -1215,6 +1228,19 @@ function sendJson(res, status, payload, extraHeaders = {}) {
     ...extraHeaders
   });
   res.end(JSON.stringify(payload));
+}
+
+function sendApiError(res, err, fallbackStatus = 500) {
+  const isSafety = err instanceof DataSafetyError || Boolean(err?.dataCorrupt);
+  const status = (err && Number.isInteger(err.statusCode)) ? err.statusCode : (isSafety ? 500 : fallbackStatus);
+  const body = {
+    error: err?.message || 'Internal server error'
+  };
+  if (err?.code) body.code = err.code;
+  if (err?.quarantinedPath) body.quarantinedPath = err.quarantinedPath;
+  if (err?.latestBackup) body.latestBackup = err.latestBackup;
+  if (err?.dataCorrupt) body.dataCorrupt = true;
+  return sendJson(res, status, body);
 }
 
 function readBody(req) {
@@ -1667,8 +1693,12 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
 
   if (pathname === '/api/portfolio' && req.method === 'GET') {
-    const portfolio = readPortfolio();
-    return sendJson(res, 200, portfolio);
+    try {
+      const portfolio = readPortfolio();
+      return sendJson(res, 200, portfolio);
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
   }
 
   if (pathname === '/api/portfolio/risk' && req.method === 'GET') {
@@ -1694,7 +1724,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
         quoteSource: live?.source || 'empty'
       });
     } catch (err) {
-      return sendJson(res, 500, { error: err?.message || 'Failed to compute portfolio risk' });
+      return sendApiError(res, err, 500);
     }
   }
 
@@ -1704,18 +1734,33 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const updated = writePortfolio(body);
       return sendJson(res, 200, { ok: true, portfolio: updated });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
   if (pathname === '/api/portfolio/reset' && req.method === 'POST') {
-    const def = resetPortfolio();
-    return sendJson(res, 200, { ok: true, portfolio: def });
+    try {
+      const body = await readBody(req);
+      if (!body || body.confirm !== true) {
+        return sendJson(res, 400, {
+          error: '重置持仓组合需要显式确认参数 { confirm: true }',
+          code: 'CONFIRM_REQUIRED'
+        });
+      }
+      const { portfolio, backupPath } = resetPortfolioWithBackup({ confirm: true });
+      return sendJson(res, 200, { ok: true, portfolio, backupPath });
+    } catch (err) {
+      return sendApiError(res, err, 400);
+    }
   }
 
   // --- Multi-Portfolio Management API ---
   if (pathname === '/api/portfolios' && req.method === 'GET') {
-    return sendJson(res, 200, listPortfolios());
+    try {
+      return sendJson(res, 200, listPortfolios());
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
   }
 
   if (pathname === '/api/portfolios' && req.method === 'POST') {
@@ -1724,16 +1769,20 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const view = createPortfolio({ name: body.name, cash: body.cash });
       return sendJson(res, 201, { ok: true, portfolio: view });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
   const pfActMatch = pathname.match(/^\/api\/portfolios\/([^/]+)\/activate$/);
   if (pfActMatch && req.method === 'POST') {
-    const id = decodeURIComponent(pfActMatch[1]);
-    const view = activatePortfolio(id);
-    if (!view) return sendJson(res, 404, { error: 'Portfolio not found' });
-    return sendJson(res, 200, { ok: true, portfolio: view });
+    try {
+      const id = decodeURIComponent(pfActMatch[1]);
+      const view = activatePortfolio(id);
+      if (!view) return sendJson(res, 404, { error: 'Portfolio not found' });
+      return sendJson(res, 200, { ok: true, portfolio: view });
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
   }
 
   const pfIdMatch = pathname.match(/^\/api\/portfolios\/([^/]+)$/);
@@ -1745,15 +1794,19 @@ async function fetchAllAShareMedian(mode = 'auto') {
       if (!view) return sendJson(res, 404, { error: 'Portfolio not found' });
       return sendJson(res, 200, { ok: true, portfolio: view });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
   if (pfIdMatch && req.method === 'DELETE') {
-    const id = decodeURIComponent(pfIdMatch[1]);
-    const out = deletePortfolio(id);
-    if (out.error) return sendJson(res, 400, { error: out.error });
-    return sendJson(res, 200, { ok: true, portfolio: out.view });
+    try {
+      const id = decodeURIComponent(pfIdMatch[1]);
+      const out = deletePortfolio(id);
+      if (out.error) return sendJson(res, 400, { error: out.error });
+      return sendJson(res, 200, { ok: true, portfolio: out.view });
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
   }
 
   // --- Datasource Config & Health API ---
@@ -1775,7 +1828,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const updated = writeDatasourceConfig(body);
       return sendJson(res, 200, { ok: true, config: sanitizeConfigForClient(updated) });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
@@ -1824,7 +1877,11 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
 
   if (pathname === '/api/strategies/config' && req.method === 'GET') {
-    return sendJson(res, 200, { config: readStrategyConfig() });
+    try {
+      return sendJson(res, 200, { config: readStrategyConfig() });
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
   }
 
   if (pathname === '/api/strategies/config' && req.method === 'PUT') {
@@ -1833,12 +1890,24 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const saved = writeStrategyConfig(body);
       return sendJson(res, 200, { ok: true, config: saved });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
   if (pathname === '/api/strategies/reset' && req.method === 'POST') {
-    return sendJson(res, 200, { ok: true, config: resetStrategyConfig() });
+    try {
+      const body = await readBody(req);
+      if (!body || body.confirm !== true) {
+        return sendJson(res, 400, {
+          error: '重置策略参数需要显式确认参数 { confirm: true }',
+          code: 'CONFIRM_REQUIRED'
+        });
+      }
+      const { config, backupPath } = resetStrategyConfigWithBackup({ confirm: true });
+      return sendJson(res, 200, { ok: true, config, backupPath });
+    } catch (err) {
+      return sendApiError(res, err, 400);
+    }
   }
 
   // --- T0 Intraday Trainer API ---
@@ -1869,7 +1938,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const record = saveT0Record(body);
       return sendJson(res, 200, { ok: true, record });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
@@ -1900,7 +1969,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       writeScreeners(list);
       return sendJson(res, 201, { ok: true, screener: created });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
@@ -1984,7 +2053,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       writeScreeners(list);
       return sendJson(res, 200, { ok: true, screener: updated });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
@@ -2008,7 +2077,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const updated = writeDigestConfig(body);
       return sendJson(res, 200, { ok: true, config: updated });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
@@ -2452,7 +2521,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const config = writeMacroConfig(body);
       return sendJson(res, 200, { ok: true, config });
     } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      return sendApiError(res, err, 400);
     }
   }
 
@@ -2525,7 +2594,14 @@ function serveStatic(req, res, parsedUrl) {
 const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
   if (parsedUrl.pathname.startsWith('/api/')) {
-    return handleApi(req, res, parsedUrl);
+    try {
+      return await handleApi(req, res, parsedUrl);
+    } catch (err) {
+      if (!res.headersSent) {
+        return sendApiError(res, err, 500);
+      }
+      return res.end();
+    }
   }
   return serveStatic(req, res, parsedUrl);
 });

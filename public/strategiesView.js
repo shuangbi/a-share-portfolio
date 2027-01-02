@@ -292,14 +292,22 @@ export function initStrategiesView({ showToast, getAvailableSymbols, normalizeCo
   });
 
   els.btnResetGlobal?.addEventListener('click', async () => {
+    if (!window.confirm('确认要将策略参数重置为系统默认吗？\n当前策略配置将先自动备份至 .bak-* 文件，确认继续？')) {
+      return;
+    }
     try {
-      const res = await fetch('/api/strategies/reset', { method: 'POST' });
+      const res = await fetch('/api/strategies/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true })
+      });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       if (!data?.config) throw new Error('响应格式异常');
       config = data.config;
       renderConfigForms();
-      showToast('已恢复默认', '策略参数已重置为系统默认');
+      const backupNote = data.backupPath ? `（已备份至 ${data.backupPath}）` : '';
+      showToast('已恢复默认', `策略参数已重置为系统默认${backupNote}`);
       await loadIntraday();
     } catch (err) {
       showToast('重置策略失败', err?.message || '请求失败', true);
