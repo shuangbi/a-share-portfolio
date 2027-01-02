@@ -4862,6 +4862,218 @@ async function fetchBuildVersion() {
   }
 }
 
+let aihotFetchSeq = 0;
+
+function safeHttpUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+function truncateAihotText(raw, maxLen = 78) {
+  const s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+function formatAihotTime(raw) {
+  if (!raw || typeof raw !== 'string') return '—';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return '—';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Shanghai',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(dt);
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const hour = map.hour === '24' ? '00' : (map.hour || '00');
+    return `${map.month}-${map.day} ${hour}:${map.minute}`;
+  } catch {
+    return '—';
+  }
+}
+
+function buildAihotLinkHtml(entry, text) {
+  const href = safeHttpUrl(entry?.links?.original) || safeHttpUrl(entry?.links?.aihot);
+  if (href) {
+    return `<a class="aihot-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+  }
+  return `<span class="aihot-link aihot-no-link">${esc(text)}</span>`;
+}
+
+function renderAihotHotspots(data) {
+  const badgeEl = document.getElementById('aihot-status-badge');
+  const metaEl = document.getElementById('aihot-meta');
+  const errEl = document.getElementById('aihot-error');
+  const topicsEl = document.getElementById('aihot-hot-topics');
+  const itemsEl = document.getElementById('aihot-selected-items');
+  if (!metaEl || !topicsEl || !itemsEl) return;
+
+  const hotTopics = Array.isArray(data?.hotTopics) ? data.hotTopics : [];
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const stale = Boolean(data?.stale);
+  const fetchedAt = typeof data?.fetchedAt === 'string' && data.fetchedAt ? data.fetchedAt : null;
+  const errMsg = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+
+  const relevantCount = [...hotTopics.slice(0, 10), ...items].filter(x => x && x.aShareRelevant === true).length;
+
+  if (badgeEl) {
+    if (stale) {
+      badgeEl.textContent = '已过期';
+      badgeEl.className = 'badge aihot-badge-stale';
+    } else if (relevantCount > 0) {
+      badgeEl.textContent = `A股相关 ${relevantCount}`;
+      badgeEl.className = 'badge aihot-badge-ashare';
+    } else {
+      badgeEl.textContent = '';
+      badgeEl.className = 'badge badge-neutral hidden';
+    }
+  }
+
+  const fetchedLabel = fetchedAt ? formatAihotTime(fetchedAt) : '';
+  if (stale) {
+    metaEl.textContent = fetchedLabel
+      ? `抓取于 ${fetchedLabel} · 数据已过期（保留上次结果）`
+      : '数据已过期或暂不可用';
+  } else if (fetchedLabel) {
+    metaEl.textContent = `抓取于 ${fetchedLabel} · 榜单 ${hotTopics.length} / 精选 ${items.length}`;
+  } else {
+    metaEl.textContent = '暂无热点数据';
+  }
+
+  if (errEl) {
+    if (errMsg) {
+      errEl.textContent = `获取异常：${errMsg}`;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+  }
+
+  const top10 = hotTopics.slice(0, 10);
+  if (top10.length === 0) {
+    topicsEl.innerHTML = `<li class="aihot-empty muted">暂无热点榜单</li>`;
+  } else {
+    topicsEl.innerHTML = top10.map((t, idx) => {
+      const rank = Number.isInteger(Number(t?.rank)) && Number(t.rank) > 0 ? Number(t.rank) : (idx + 1);
+      const title = typeof t?.title === 'string' && t.title.trim() ? t.title.trim() : '（无标题）';
+      const sourceName = typeof t?.source?.name === 'string' && t.source.name.trim() ? t.source.name.trim() : '未知来源';
+      const timeStr = formatAihotTime(t?.latestAt);
+      const kws = Array.isArray(t?.matchedKeywords) ? t.matchedKeywords.filter(k => typeof k === 'string') : [];
+      const relBadge = t?.aShareRelevant
+        ? `<span class="aihot-badge-ashare" title="命中关键词：${esc(kws.join('、'))}">A股相关</span>`
+        : '';
+      return `
+        <li class="aihot-topic-row ${t?.aShareRelevant ? 'is-relevant' : ''}">
+          <span class="aihot-rank mono ${rank <= 3 ? 'top3' : ''}">${esc(rank)}</span>
+          <div class="aihot-row-main">
+            <div class="aihot-title-line">${buildAihotLinkHtml(t, title)}</div>
+            <div class="aihot-row-meta">
+              ${relBadge}
+              <span>${esc(sourceName)}</span>
+              <span class="mono">${esc(timeStr)}</span>
+            </div>
+          </div>
+        </li>
+      `;
+    }).join('');
+  }
+
+  if (items.length === 0) {
+    itemsEl.innerHTML = `<li class="aihot-empty muted">暂无精选条目</li>`;
+  } else {
+    itemsEl.innerHTML = items.map(item => {
+      const title = typeof item?.title === 'string' && item.title.trim() ? item.title.trim() : '（无标题）';
+      const summary = truncateAihotText(item?.summary, 78);
+      const sourceName = typeof item?.source?.name === 'string' && item.source.name.trim() ? item.source.name.trim() : '未知来源';
+      const timeStr = formatAihotTime(item?.publishedAt || item?.discoveredAt);
+      const kws = Array.isArray(item?.matchedKeywords) ? item.matchedKeywords.filter(k => typeof k === 'string') : [];
+      const relBadge = item?.aShareRelevant
+        ? `<span class="aihot-badge-ashare" title="命中关键词：${esc(kws.join('、'))}">A股相关</span>`
+        : '';
+      return `
+        <li class="aihot-item-row ${item?.aShareRelevant ? 'is-relevant' : ''}">
+          <div class="aihot-title-line">${buildAihotLinkHtml(item, title)}</div>
+          ${summary ? `<div class="aihot-summary muted">${esc(summary)}</div>` : ''}
+          <div class="aihot-row-meta">
+            ${relBadge}
+            <span>${esc(sourceName)}</span>
+            <span class="mono">${esc(timeStr)}</span>
+          </div>
+        </li>
+      `;
+    }).join('');
+  }
+}
+
+async function fetchAihotHotspots() {
+  const panel = document.getElementById('side-aihot-panel');
+  if (!panel) return;
+  const errEl = document.getElementById('aihot-error');
+  const metaEl = document.getElementById('aihot-meta');
+  const badgeEl = document.getElementById('aihot-status-badge');
+  const refreshBtn = document.getElementById('btn-side-aihot-refresh');
+  const seq = ++aihotFetchSeq;
+
+  if (refreshBtn) refreshBtn.disabled = true;
+  try {
+    const res = await fetch('/api/aihot/hotspots', { cache: 'no-store' });
+    if (seq !== aihotFetchSeq) return;
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.error || `HTTP ${res.status}`);
+    }
+    const data = await res.json().catch(() => null);
+    if (seq !== aihotFetchSeq) return;
+    if (!data || typeof data !== 'object') {
+      throw new Error('响应格式异常');
+    }
+    renderAihotHotspots(data);
+  } catch (err) {
+    if (seq !== aihotFetchSeq) return;
+    const msg = err?.message || '网络异常';
+    if (errEl) {
+      errEl.textContent = `加载失败：${msg}`;
+      errEl.classList.remove('hidden');
+    }
+    if (badgeEl) {
+      badgeEl.textContent = '异常';
+      badgeEl.className = 'badge aihot-badge-stale';
+    }
+    if (metaEl && !metaEl.textContent.includes('抓取于')) {
+      metaEl.textContent = '暂未获取到 AI 热点数据';
+    }
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
+  }
+}
+
+function initAihotPanel() {
+  const panel = document.getElementById('side-aihot-panel');
+  if (!panel) return;
+  document.getElementById('btn-side-aihot-refresh')?.addEventListener('click', () => {
+    fetchAihotHotspots();
+  });
+  fetchAihotHotspots();
+  setInterval(fetchAihotHotspots, 5 * 60 * 1000);
+}
+
 async function init() {
   const safeRunModule = (label, fn) => {
     try {
@@ -4880,6 +5092,7 @@ async function init() {
   setInterval(refreshMarketSessionCache, 60 * 1000);
   fetchLinkageBrief();
   setInterval(fetchLinkageBrief, 60 * 1000);
+  safeRunModule('AIHOT热点', () => initAihotPanel());
   safeRunModule('事件绑定', () => bindEvents());
   safeRunModule('持仓风控轮播', () => startRiskTickerTimer());
 

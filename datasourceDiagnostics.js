@@ -10,7 +10,8 @@ const SOURCE_LABELS = Object.freeze({
   akshare: 'AkShare',
   aktools: 'AkTools',
   tdx: 'TDX板块服务',
-  sina_median: '新浪中位数'
+  sina_median: '新浪中位数',
+  aihot: 'AIHOT'
 });
 
 const SOURCE_COOLDOWN_MS = 20000;

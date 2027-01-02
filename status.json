@@ -1,18 +1,40 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T10:35:00+08:00",
+  "updated_at": "2027-01-02T10:55:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "数据源诊断与代理支持已交付待审查（gemini/monitoring-datasource-diagnostics）",
+      "status": "【#32】AIHOT 热点数据源接入已交付待审查（gemini/monitoring-aihot-hotspots）",
       "bubble": "等待审查",
-      "progress_note": "已完成数据源诊断 + 代理支持（分支 gemini/monitoring-datasource-diagnostics，基线 master e80071c）：新增 datasourceDiagnostics.js（共享注册表、错误分类脱敏、60s日志节流、20s冷却、代理环境变量脱敏与决策/ensureProxySupport）、dataSourceBridge.js（ping 记入注册表与 5000ms 超时、mergeDatasourceConfig 与 getDatasourceConfigIssues）、server.js（顶部 ensureProxySupport+reexec return、三源/中位数 5000ms+httpStatus+冷却+记录、/api/quotes 加 sourceErrors/sourceErrorSummary/marketMedianError、新增 /api/datasource/diagnostics、/api/datasource/status 附 diagnostics）、macroMonitor.js（超时 5000ms、Yahoo US10Y 抛错由 merged 记录、VIX 记录 yahoo、冷却跳过与 empty 判定、state 与 buildLinkageBrief 透传 sourceErrorSummary）、public/app.js 与 public/macroMonitor.js（No Data 卡/side pill/linkage bar 展示并 esc 转义错误摘要与 title tooltip）、tests/datasourceDiagnostics.test.js。未运行任何 shell 命令、未 commit/push，待劳拉语法检查、单测与无头浏览器 12 视图验收。",
+      "progress_note": "已完成任务 #32 AIHOT 热点数据源接入（分支 gemini/monitoring-aihot-hotspots，基线 master 55c90c4）：新增 aihotMonitor.js（≥5分钟间隔钳制、User-Agent/Accept-Encoding 头、ETag/304 缓存、last-good stale、datasourceDiagnostics 注册、A股AI链关键词打标与相关优先排序、防御式解析与 http/https 链接校验）、datasourceDiagnostics.js（补 SOURCE_LABELS.aihot='AIHOT'）、digestEngine.js（可选附当日 AI 头条 Top3，无数据省略不报错）、server.js（新增 GET /api/aihot/hotspots 与启动调度）、public/index.html + public/app.js + public/styles.css（右侧栏新增「AI 热点 · AIHOT」卡片，含 Top10+精选、A股相关徽章、esc 转义与 http/https 校验、stale/错误展示、来源 AIHOT）、tests/aihotMonitor.test.js（假 fetch 单测）。未运行任何 shell 命令、未 commit/push，待劳拉执行语法检查、测试与验收。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-aihot-hotspots",
+      "title": "【#32】AIHOT 热点数据源接入（Top10+精选，事件-价格双印证，未运行 shell）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "monitoring",
+      "branch": "gemini/monitoring-aihot-hotspots",
+      "changes": [
+        "aihotMonitor.js（新增）：接入 https://aihot.news/api/v1/hot-topics 与 /api/v1/items?mode=selected&window=24h&limit=20；请求头固定 User-Agent: aihot-api/2.0.0 与 Accept-Encoding: gzip, br；拉取间隔下限钳制 >=5 分钟（MIN_POLL_INTERVAL_MS=300000，含失败后防刷保护与并发去重）；支持 ETag/If-None-Match 与 HTTP 304 沿用缓存；失败保留 last-good 并标 stale，登记 datasourceDiagnostics（源名 aihot）；A股AI链关键词中英大小写不敏感打标（Agent 防 management 误命中），不删不相关条目并相关优先排序；防御式解析字段缺失/类型异常并限制链接仅 http/https；导出工厂 createAihotMonitor 与纯函数/单例接口（含 getTopAiHeadlines、startAihotScheduler）。",
+        "datasourceDiagnostics.js：SOURCE_LABELS 新增 aihot: 'AIHOT'。",
+        "digestEngine.js：引入 getTopAiHeadlines 与 sanitizeHttpUrl，新增并导出 buildAiHeadlinesSectionMarkdown；generateDailyDigest 附当日 AI 头条 Top3（标题+来源+链接，无数据时省略不报错，支持 deps.getAiHeadlines 注入）。",
+        "server.js：引入 aihotMonitor，在 enforceApiAuth 之后新增 GET /api/aihot/hotspots -> {fetchedAt,stale,hotTopics,items,source:'AIHOT',error}（为空时触发一次拉取但受 >=5 分钟最小间隔钳制）；server.listen 启动 startAihotScheduler()。",
+        "public/index.html + public/app.js + public/styles.css：在右侧 Global Macro Feed 区域下方新增「AI 热点 · AIHOT」卡片（#side-aihot-panel），展示 Top10 榜单（rank/标题/来源/时间）+ 24h 精选（标题/摘要截断/来源/时间）、A股相关徽章（tooltip 含命中关键词）；点击跳 links.original（无则 links.aihot）新窗口 rel=\"noopener noreferrer\"；底部注明「数据来源：AIHOT」链回 https://aihot.news；stale 显示抓取时点与过期提示；失败显示具体错误不白屏；所有外部文本经 esc() 转义，链接经 safeHttpUrl 仅允许 http/https；保持深色风格不破坏 12 视图。",
+        "tests/aihotMonitor.test.js（新增）：node --test + 注入假 fetch（不打真实网络），覆盖中英文打标与 Agent 边界、相关优先排序、必需请求头、间隔钳制（含失败后防刷）、ETag 304 沿用缓存、失败 stale 与 datasourceDiagnostics 记录、防御式解析与非法链接过滤、Top3 与 digest Markdown 渲染/省略。"
+      ],
+      "not_changed": [
+        "未做交易信号或打分，仅作事件面引用",
+        "未改动现有 12 视图布局与无关模块",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell/terminal 命令（未执行 node --check、node --test 或无头浏览器截图），未 commit/push。待劳拉执行语法检查、单测、真实接口与浏览器验收。"
+    },
     {
       "id": "monitoring-datasource-diagnostics",
       "title": "数据源诊断 + 代理支持（分支 gemini/monitoring-datasource-diagnostics，未运行 shell）",
