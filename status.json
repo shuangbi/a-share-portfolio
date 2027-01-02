@@ -5,14 +5,42 @@
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成 #45【批D】回测可信度：B09/I37（未运行 shell，待劳拉验收）",
-      "bubble": "分支 gemini/analytics-backtest-integrity 已就绪，未运行 shell，待劳拉验收",
-      "progress_note": "完成 #45（分支 gemini/analytics-backtest-integrity，基线 fecafa5）：1) backtestEngine.js 抽并导出纯函数 selectDailyBarsAsOf（非日线 < barDate、日线 <= barDate），补判 RS10（sh000001 整轮拉一次 240 根、sim/no_data/<11 根排除并计数），技术切片上限 201→240 且 Minervini 主周期拉 480 根/warmup 220，移除 quote.amount 冒充历史成交额（日线用 bar.amount，非日线用当日累计 amount，缺失/0 且设 minAmountYi 时排除并计数），非日线 changePct/prevClose 改前一交易日收盘（缺失且设涨跌幅条件排除并计数），响应新增 integrity 与 biasDisclosure；2) public/index.html + public/screenerDigest.js 在回测面板 meta 行下新增并渲染披露（动态文本经 esc()，旧响应无字段不渲染不报错，不改 styles.css）；3) 新增 tests/backtestIntegrity.test.js（node:test 全 mock 零网络，覆盖 7 组回归用例）。未运行 shell/未 commit/push，待劳拉验收。",
+      "status": "已完成 #47【批C单1】16资产滚动相关矩阵（未运行 shell，待劳拉验收）",
+      "bubble": "分支 gemini/analytics-correlation-matrix 已就绪，未运行 shell，待劳拉验收",
+      "progress_note": "完成 #47（分支 gemini/analytics-correlation-matrix，基线 master 529d592）：1) 新增纯模块 correlationMatrix.js（导出 ALLOWED_WINDOWS/DEFAULT_WINDOW/EXTREME_DELTA_THRESHOLD/SIGN_FLIP_MIN_ABS_R/MAX_EXTREMES/MAX_GAPS_DETAIL/CORRELATION_DISCLAIMER/getMinSample/validateCorrelationQuery/extractAssetReturns/computePearson/buildCorrelationMatrix/queryMacroCorrelation），复用 macroDailyHistory 的 DEFAULT_HISTORY_ASSETS/readMacroDailyHistoryStore/detectHistoryGaps/isValidDateStr/normalizeAssetId；2) server.js 新增只读 GET /api/macro/correlation?window=20|60；3) 前端新增 public/correlationMatrix.js（ES module 导出 initCorrelationMatrix），index.html 在 #tab-macro 的 #macro-quotes-grid 之后新增 #macro-corr-section，app.js 经 safeRunModule 接入，styles.css 新增 .corr-*（蓝/橙双色阶，避开红绿涨跌语义）；4) 新增 tests/correlationMatrix.test.js（node:test 全 mock 零网络，含手算期望）。未运行 shell/未 commit/push，待劳拉验收。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-correlation-matrix",
+      "title": "【#47】【批C单1】16资产滚动相关矩阵：20/60日窗口+样本缺口标注+前窗变化（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "branch": "gemini/analytics-correlation-matrix",
+      "exports": {
+        "backend": "correlationMatrix.js: ALLOWED_WINDOWS, DEFAULT_WINDOW, EXTREME_DELTA_THRESHOLD, SIGN_FLIP_MIN_ABS_R, MAX_EXTREMES, MAX_GAPS_DETAIL, CORRELATION_DISCLAIMER, getMinSample, validateCorrelationQuery, extractAssetReturns, computePearson, buildCorrelationMatrix, queryMacroCorrelation",
+        "route": "GET /api/macro/correlation?window=20|60",
+        "frontend": "public/correlationMatrix.js: initCorrelationMatrix"
+      },
+      "changes": [
+        "correlationMatrix.js（新增）：CommonJS 纯模块零网络，复用 macroDailyHistory 的 DEFAULT_HISTORY_ASSETS / readMacroDailyHistoryStore / detectHistoryGaps / isValidDateStr / normalizeAssetId；相邻可用收盘重算日简单收益 close/prevCloseRecord-1（不用落盘 changePct）；仅保留 kind==='close'、非 stale、close>0、日期合法、source 非 no_data/sim/init/空 记录并按输入顺序后到覆盖去重（记 excludedCount 与 excludedBreakdown）；配对完整样本取交集最近 window 个；窗口仅 20/60 默认 20 非法 400；最小样本 max(10, ceil(window/2))；Pearson 标准公式钳制 [-1,1] 保留 3 位小数，零方差/常数收益返 null+zero_variance（相对阈值 1e-24*max(1,mean^2) 防浮点噪音）；对角线同规则；紧邻前一个不重叠同长窗口 delta=r-rPrior，|delta|>=0.5 标 large_change、两窗 |r|>=0.3 且符号翻转标 sign_flip，输出 |delta| 最大至多 10 对，前窗不足标 prior_insufficient_data；整体状态按非对角可算对数判 no_data/partial/ok；assets 固定按 DEFAULT_HISTORY_ASSETS 顺序含 sample/gapCount(真实)/gaps(最多截断20条)/excludedCount；响应含 methodology(含时区非同步/US10Y相对变化) 与 disclaimer（描述性不预测不评分）。",
+        "server.js：引入 queryMacroCorrelation，在 GET /api/macro/daily-history 旁新增只读 GET /api/macro/correlation?window=20|60（自动经 enforceApiAuth，错误走 sendApiError，不触发回补/轮询）。",
+        "public/index.html：在 #tab-macro 内 #macro-quotes-grid 之后、异动事件流之前新增 #macro-corr-section（标题、20/60 按钮、刷新按钮、meta、错误态、no_data 提示、可滚动热力图容器与图例、Top 10 前窗变化表、details 展开样本/缺口/排除明细、方法与免责声明）。",
+        "public/correlationMatrix.js（新增）：ES module 导出 initCorrelationMatrix；仅在初始化/切窗口/点刷新时请求接口（含 fetchSeq 竞态保护），无轮询，失败展示错误态不抛错；蓝/橙双色阶避开红绿涨跌语义，格内显示 2 位小数、title 含 3 位 r/n/起止日期/delta，不足格显示 — 灰色；no_data 明示不画假矩阵；动态文本全部经 esc() 转义。",
+        "public/app.js：引入 initCorrelationMatrix 并经 safeRunModule 接入。",
+        "public/styles.css：末尾追加 .corr-* 作用域样式（横向滚动、吸顶行列头、蓝/橙图例、窄屏适配）。",
+        "tests/correlationMatrix.test.js（新增）：node:test 全 mock 零网络，8 组用例覆盖常量与窗口校验、手算 Pearson（r=1/-1/0.474/0）、配对交集与最近 window 截断、最小样本/零方差/对角线规则、样本过滤与去重、空 store no_data 无 NaN、前窗 delta 与 large_change/sign_flip/无极端边界、60 日窗口仅 60 条历史时 prior_insufficient_data、gapCount 真实与明细截断。"
+      ],
+      "not_changed": [
+        "未修改 macroDailyHistory.js 及既有 /api/macro/daily-history 返回",
+        "未触碰 data/ 目录或简报文件",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守硬约束未运行任何 shell/terminal 命令（未执行 node --check、npm test 或无头浏览器截图），未 commit/push。待劳拉运行验收。"
+    },
     {
       "id": "general-patrol-sync-color",
       "title": "【#46】【并行小单】巡查同步修复+数据源颜色语义（未运行 shell）",

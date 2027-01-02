@@ -3,6 +3,7 @@ import { initSectorHeatmap } from './sectorHeatmap.js';
 import { initStrategiesView } from './strategiesView.js';
 import { initT0Trainer } from './t0Trainer.js';
 import { initMacroMonitor } from './macroMonitor.js';
+import { initCorrelationMatrix } from './correlationMatrix.js';
 import { initEtfVolumeMonitor } from './etfMonitor.js';
 import { initLimitUpView } from './limitUpView.js';
 import { initPortfolioRisk } from './portfolioRisk.js';
@@ -5263,6 +5264,10 @@ async function init() {
       playAlertChime();
       sendDesktopNotification(title, msg);
     }
+  }));
+
+  safeRunModule('16资产相关矩阵', () => initCorrelationMatrix({
+    showToast: (title, msg, isErr) => showToast(title, msg, isErr)
   }));
 
   safeRunModule('ETF量能监控', () => initEtfVolumeMonitor({
