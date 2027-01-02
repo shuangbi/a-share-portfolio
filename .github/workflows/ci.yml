@@ -1,0 +1,38 @@
+# CI 自动化测试（只报告，不设合并门禁）
+# - 仅用于报告单测与语法检查结果，不配置 branch protection / 合并阻断。
+# - 项目零运行时依赖且无 package-lock.json，因此不执行 npm install / npm ci。
+# - 测试必须在无 data/、无 .env、无真实网络访问的干净环境中运行。
+# - npm test 使用 `node --test tests/*.test.js`（Node v24 下目录参数 `tests/` 会报 MODULE_NOT_FOUND，此写法兼容 Node 20/22/24）。
+
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: Syntax Check & Unit Tests (report-only)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Show Node.js version
+        run: node -v
+
+      - name: Run syntax check
+        run: npm run check
+
+      - name: Run unit tests
+        run: npm test
