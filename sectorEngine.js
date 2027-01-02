@@ -3,6 +3,7 @@ const path = require('path');
 const { getBoardInfo, normalizeSymbol, STOCK_MAP } = require('./aShareCatalog');
 const { readDatasourceConfig, fetchJsonWithTimeout, validateServiceUrl, getTdxAuthHeaders } = require('./dataSourceBridge');
 const { SHENWAN_L2_SECTORS } = require('./shenwanCatalog');
+const { sessionKeyFor, isSnapshotBaseValid } = require('./tradingCalendar');
 
 const SHENWAN_MAPPING_FILE = path.join(__dirname, 'data', 'shenwan-mapping.json');
 let cachedShenwanMapping = null;
@@ -733,12 +734,14 @@ async function fetchSectorStocks(sectorCode, sectorName = '') {
   return { code: cleanCode, name: sectorName || cleanCode, source: 'no_data', stocks: [] };
 }
 
-const shSnapshotRing = []; // [{ ts, shTotalCapYi, sectors: Map<code, { code, name, parentGroup, shCapYi, weightedPct }> }]
+const shSnapshotRing = []; // [{ ts, sessionKey, shTotalCapYi, sectors: Map<code, { code, name, parentGroup, shCapYi, weightedPct }> }]
 
-function recordShanghaiSnapshot(swSectors, quoteMap) {
-  const now = Date.now();
+function recordShanghaiSnapshot(swSectors, quoteMap, nowTs = Date.now()) {
+  const now = nowTs;
+  const sessionKey = sessionKeyFor(new Date(now));
+  if (!sessionKey) return;
   const last = shSnapshotRing[shSnapshotRing.length - 1];
-  if (last && (now - last.ts) < 10000) return;
+  if (last && last.sessionKey === sessionKey && (now - last.ts) < 10000) return;
 
   let shTotalCapYi = 0;
   const sectors = new Map();
@@ -772,26 +775,31 @@ function recordShanghaiSnapshot(swSectors, quoteMap) {
     }
   }
   if (shTotalCapYi > 0 && sectors.size > 0) {
-    shSnapshotRing.push({ ts: now, shTotalCapYi, sectors });
+    shSnapshotRing.push({ ts: now, sessionKey, shTotalCapYi, sectors });
     while (shSnapshotRing.length > 64) shSnapshotRing.shift();
   }
 }
 
-function getShanghaiIndexAttribution(windowMinutes = 3) {
+function getShanghaiIndexAttribution(windowMinutes = 3, nowTs = Date.now()) {
   if (shSnapshotRing.length === 0) return null;
+  const curKey = sessionKeyFor(new Date(nowTs));
   const cur = shSnapshotRing[shSnapshotRing.length - 1];
+  if (!curKey || cur.sessionKey !== curKey) return null;
   const targetTs = cur.ts - Math.max(1, windowMinutes) * 60 * 1000;
 
-  let base = shSnapshotRing[0];
-  let bestDiff = Math.abs(base.ts - targetTs);
+  let base = null;
+  let bestDiff = Infinity;
   for (const snap of shSnapshotRing) {
     if (snap === cur) continue;
+    if (snap.sessionKey !== curKey) continue;
+    if (!isSnapshotBaseValid(cur.ts, snap.ts, windowMinutes)) continue;
     const diff = Math.abs(snap.ts - targetTs);
     if (diff < bestDiff) {
       bestDiff = diff;
       base = snap;
     }
   }
+  if (!base) return null;
 
   const actualWindowSec = Math.max(0, Math.round((cur.ts - base.ts) / 1000));
   const rows = [];
@@ -846,20 +854,25 @@ function getShanghaiIndexAttribution(windowMinutes = 3) {
   };
 }
 
-function getSectorAnomalies(windowMinutes = 5, thresholdPct = 0.55) {
+function getSectorAnomalies(windowMinutes = 5, thresholdPct = 0.55, nowTs = Date.now()) {
   if (shSnapshotRing.length < 2) return [];
+  const curKey = sessionKeyFor(new Date(nowTs));
   const cur = shSnapshotRing[shSnapshotRing.length - 1];
+  if (!curKey || cur.sessionKey !== curKey) return [];
   const targetTs = cur.ts - Math.max(1, windowMinutes) * 60 * 1000;
-  let base = shSnapshotRing[0];
-  let bestDiff = Math.abs(base.ts - targetTs);
+  let base = null;
+  let bestDiff = Infinity;
   for (const snap of shSnapshotRing) {
     if (snap === cur) continue;
+    if (snap.sessionKey !== curKey) continue;
+    if (!isSnapshotBaseValid(cur.ts, snap.ts, windowMinutes)) continue;
     const diff = Math.abs(snap.ts - targetTs);
     if (diff < bestDiff) {
       bestDiff = diff;
       base = snap;
     }
   }
+  if (!base) return [];
   const actualWindowSec = Math.round((cur.ts - base.ts) / 1000);
   if (actualWindowSec < 60) return [];
   const windowMin = Math.max(1, Math.round(actualWindowSec / 60));

@@ -1,18 +1,67 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T15:35:00+08:00",
+  "updated_at": "2027-01-02T08:50:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "组合风险分析已交付待审查（gemini/analytics-portfolio-risk）",
-      "bubble": "风险分析已交付待审查",
-      "progress_note": "已完成任务 #15 gemini/analytics-portfolio-risk（艾达任务单）：新增 portfolioRiskEngine.js 与 public/portfolioRisk.js，在 server.js 新增只读接口 GET /api/portfolio/risk，在 public/index.html 持仓页新增风险分析面板，在 public/styles.css 沿用现有变量补充最小样式，在 public/app.js 完成挂载与隐私显隐同步。1）集中度 Top1/3/5 占比 + HHI（0-10000 市值权重，无行情/sim/no_data 按成本回退并标注，无行情且无成本排除分母）；2）行业暴露复用已有申万一/二级映射聚合，无映射归未分类并标注；3）最大回撤读取 data/reports/*.json 历史简报总资产序列（过滤 no_data/sim/partial 防假回撤），有效点少于 2 个明确返回 status:'no_data' 且所有指标为 null 不编造。未改任何既有接口形状、未运行 shell 命令、未 commit/push，已在 status.json 记录构造手算用例期望，待劳拉审查与实测。",
+      "status": "交易日历与 I26 最小防护已交付待审查（gemini/monitoring-trading-calendar）",
+      "bubble": "等待审查",
+      "progress_note": "已完成任务 #25 gemini/monitoring-trading-calendar（I33 交易日历 + I26 最小防护）：新增 tradingCalendar.js（2027 沪深北交易所休市区间表、调休补班仍休市口径注释、data/trading-calendar.json 覆盖与容错、未覆盖年份 calendarCovered:false + warn 一次、getMarketSession、sessionKeyFor、isSnapshotBaseValid）；etfMonitor.js getTradingSessionProgress 委托日历并加快照 sessionKey/base 有效性守卫与期指脉冲守卫；sectorEngine.js 快照环加同样守卫；digestEngine.js getBeijingTimeParts 增补 isTradingDay/holidayName 并导出 shouldAutoRunDigest；public/index.html 仅交易日文案去掉(周一至周五)；server.js 新增 GET /api/market/session；public/app.js updateMarketClock 拉取并每60秒刷新缓存（失败或跨日回退周末逻辑，假期显示休市（元旦）badge-neutral）；新增 tests/tradingCalendar.test.js 覆盖 #1-#16 与 #18-#21 纯函数部分。未运行任何 shell 命令，语法检查/单测/浏览器实测待劳拉执行。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-trading-calendar",
+      "title": "【Ada派单 #25】交易日历（I33）+ 快照跨时段最小防护（I26）（未运行 shell，测试由劳拉跑）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "monitoring",
+      "branch": "gemini/monitoring-trading-calendar",
+      "changes": [
+        "tradingCalendar.js（新增）：2027 沪深北交易所休市区间表（证监办发〔2026〕105号，元旦01-01~03、春节02-05~13、清明04-03~05、劳动05-01~05、端午06-09、中秋09-15、国庆10-01~07；注明调休补班日仍休市、每年12月人工维护、不接外部API）；data/trading-calendar.json 按 mtime 缓存加载与损坏容错（extraTradingDays > extraHolidays > 内置 > 周末）；未覆盖年份回退工作日并返回 calendarCovered:false + console.warn 一次；导出 getBeijingParts、isTradingDay、getHolidayName、getMarketSession、sessionKeyFor、isSnapshotBaseValid、loadCalendarOverrides。",
+        "etfMonitor.js：getTradingSessionProgress(now?, overrides?) 改为委托 getMarketSession（保留 {isTrading,elapsedFraction,hhmm,sessionLabel} 并增补 dateStr/isTradingDay/isWeekend/holidayName/calendarCovered/phase/elapsedMins），导出 getTradingSessionProgress；etfSnapshotRing 快照打 sessionKey，非连续交易时段不写入；computeEtfPulse 与 10 分钟 marketShock、recordAndComputeFuturesPulse 的 base 仅接受同 sessionKey 且 isSnapshotBaseValid 的候选，无效时 delta 归零、marketShock:null、delta5mPct:null。",
+        "sectorEngine.js：shSnapshotRing 快照打 sessionKey，非连续交易时段不记录；getShanghaiIndexAttribution / getSectorAnomalies 校验当前 sessionKey 与 base 有效性，无有效 base 分别返回 null / []。",
+        "digestEngine.js：getBeijingTimeParts(date?, overrides?) 增补 isTradingDay/holidayName（保留现有字段与 hhmm='HH:mm' 格式）；抽出并导出 shouldAutoRunDigest(cfg, bj)，weekdaysOnly!==false 时非交易日不自动跑，false 每天跑，lastRunDate 防重保留；手动 POST /api/digest/run 不受限。",
+        "public/index.html：#digest-weekdays-only 标签文案由「仅交易日 (周一至周五)」改为「仅交易日」。",
+        "server.js：新增 GET /api/market/session，返回 getMarketSession()。",
+        "public/app.js：新增 refreshMarketSessionCache() 加载时拉取并每60秒刷新 {dateStr,isTradingDay,holidayName}；updateMarketClock() 仅用本地北京时间算时段相位（含 midnight hour=24 归一化），非交易日假期显示「休市（元旦）」+ badge-neutral，接口失败或缓存日期不一致回退周末逻辑，不在前端复制假期表。",
+        "tests/tradingCalendar.test.js（新增）：使用 node:test + node:assert/strict 覆盖简报用例 #1-#16、#18-#21 纯函数部分及午夜归一化、getTradingSessionProgress 兼容性。"
+      ],
+      "not_changed": [
+        "未接外部节假日 API，未做港股/美股日历",
+        "未改 ETF 节奏曲线 estimateIntradayVolumeFraction 算法与昨日基准",
+        "未改简报内容/webhook、未改 data/digest-config.json 结构",
+        "未改 aShareCatalog.js / sync_shenwan.py / package.json",
+        "未创建或提交 data/ 下任何文件",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "test_cases": [
+        { "id": "#1", "input": "2027-01-01 周五 10:00", "expected": "holiday/元旦, isTrading:false, hhmm:'1500', sessionLabel:'休市(元旦)', elapsedFraction:1", "executed": false },
+        { "id": "#2", "input": "2027-01-02/03 周末 10:00", "expected": "isTradingDay:false, isWeekend:true, holidayName:'元旦', phase:'holiday', sessionLabel:'休市(元旦)'", "executed": false },
+        { "id": "#3", "input": "2027-01-04 09:29 / 09:30 / 10:00", "expected": "pre / morning(elapsed=1) / morning(elapsed=30)", "executed": false },
+        { "id": "#4", "input": "2027-01-04 11:30 / 12:00 / 13:00 / 14:59 / 15:00", "expected": "morning(120) / lunch(isTrading:true,0.62) / afternoon(120) / afternoon(239) / closed", "executed": false },
+        { "id": "#5", "input": "2027-02-05 周五 10:00", "expected": "holiday/春节, isTrading:false", "executed": false },
+        { "id": "#6", "input": "2027-02-14 周日(补班) / 02-15 周一", "expected": "02-14 weekend 仍休市 / 02-15 morning 开市", "executed": false },
+        { "id": "#7", "input": "2027-06-09 / 06-10", "expected": "端午节休市 / 正常盘中", "executed": false },
+        { "id": "#8", "input": "2027-10-08 周五 / 10-09 周六(补班)", "expected": "10-08 开市 / 10-09 weekend 仍休市", "executed": false },
+        { "id": "#9", "input": "2028-01-03 周一 10:00", "expected": "isTradingDay:true, calendarCovered:false, warn 仅一次", "executed": false },
+        { "id": "#10", "input": "extraHolidays:['2027-01-04']", "expected": "01-04 休市", "executed": false },
+        { "id": "#11", "input": "extraHolidays+extraTradingDays:['2027-01-01']", "expected": "01-01 交易日（最高优先级）", "executed": false },
+        { "id": "#12", "input": "非法条目与损坏 JSON 文件", "expected": "忽略并 warn，不抛错，内置表照常", "executed": false },
+        { "id": "#13", "input": "weekdaysOnly:true, 2027-01-01 15:05", "expected": "shouldAutoRunDigest=false", "executed": false },
+        { "id": "#14", "input": "weekdaysOnly:true, 2027-01-04 15:04 / 15:05", "expected": "false / true", "executed": false },
+        { "id": "#15", "input": "weekdaysOnly:false, 2027-01-01 15:05", "expected": "true", "executed": false },
+        { "id": "#16", "input": "lastRunDate='2027-01-04', 2027-01-04 15:05", "expected": "false", "executed": false },
+        { "id": "#18", "input": "base 2026-12-31 14:57 / cur 2027-01-04 09:32 (3/5/10m)", "expected": "全部无效(false)", "executed": false },
+        { "id": "#19", "input": "base 11:28 / cur 13:02 (跨午休)", "expected": "无效(false)，午休 sessionKey=null", "executed": false },
+        { "id": "#20", "input": "base 10:00 / cur 10:03 (3m)", "expected": "有效(true)", "executed": false },
+        { "id": "#21", "input": "base 10:00 / cur 10:20 (3m)", "expected": "无效(false)", "executed": false }
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check、node --test 或浏览器实测），未 commit/push。语法检查、单元测试与 #23-#25 无头浏览器截图待劳拉执行。"
+    },
     {
       "id": "analytics-portfolio-risk",
       "title": "【Ada提议】组合风险分析：持仓页集中度(Top1/3/5+HHI)、申万行业暴露(未分类标注)与历史简报最大回撤(不足明确no_data)（未运行 shell，待劳拉审查与实测）",
