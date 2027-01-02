@@ -56,6 +56,7 @@ const {
 } = require('./macroMonitor');
 const { getEtfIndexVolumeMonitor, getFuturesIntraday } = require('./etfMonitor');
 const { getMarketSession } = require('./tradingCalendar');
+const { getAihotState, pollAihotHotspots, startAihotScheduler } = require('./aihotMonitor');
 const {
   readPortfolio,
   writePortfolio,
@@ -2390,6 +2391,27 @@ async function fetchAllAShareMedian(mode = 'auto') {
     return sendJson(res, 200, { sparklines: out });
   }
 
+  // --- AIHOT AI Hotspots API ---
+  if (pathname === '/api/aihot/hotspots' && req.method === 'GET') {
+    let state = getAihotState();
+    const isEmpty = state.hotTopics.length === 0 && state.items.length === 0;
+    if (isEmpty) {
+      try {
+        state = await pollAihotHotspots();
+      } catch {
+        // Non-fatal: return current cached/stale state
+      }
+    }
+    return sendJson(res, 200, {
+      fetchedAt: state.fetchedAt,
+      stale: Boolean(state.stale),
+      hotTopics: state.hotTopics,
+      items: state.items,
+      source: 'AIHOT',
+      error: state.error || null
+    });
+  }
+
   // --- Global Macro & Incident Monitor API ---
   if (pathname === '/api/macro/state' && req.method === 'GET') {
     const state = getMacroState();
@@ -2530,4 +2552,5 @@ server.listen(PORT, HOST, () => {
     analyzeShortTermSignals
   });
   startMacroScheduler({ getDigestConfig: readDigestConfig });
+  startAihotScheduler();
 });

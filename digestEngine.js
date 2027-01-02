@@ -4,6 +4,7 @@ const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol } = require('./aShareCatalog'
 const { readScreeners, runScreener } = require('./screenerEngine');
 const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
 const { buildLinkageBrief, getMacroState } = require('./macroMonitor');
+const { getTopAiHeadlines, sanitizeHttpUrl } = require('./aihotMonitor');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const REPORTS_DIR = path.join(DATA_DIR, 'reports');
@@ -275,6 +276,32 @@ function buildLinkageSectionMarkdown(linkage) {
   return lines.join('\n');
 }
 
+function buildAiHeadlinesSectionMarkdown(headlines) {
+  if (!Array.isArray(headlines) || headlines.length === 0) return '';
+  const valid = headlines
+    .filter(h => h && typeof h === 'object' && typeof h.title === 'string' && h.title.trim())
+    .slice(0, 3);
+  if (valid.length === 0) return '';
+
+  const lines = ['## 当日 AI 头条（AIHOT）'];
+  for (let i = 0; i < valid.length; i++) {
+    const item = valid[i];
+    const cleanTitle = item.title.trim().replace(/[\r\n]+/g, ' ');
+    const mdTitle = cleanTitle.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+    const src = typeof item.source === 'string' && item.source.trim()
+      ? item.source.trim()
+      : (item.source && typeof item.source.name === 'string' && item.source.name.trim() ? item.source.name.trim() : 'AIHOT');
+    const safeUrl = sanitizeHttpUrl(item.url || item.links?.original || item.links?.aihot || '');
+    if (safeUrl) {
+      lines.push(`${i + 1}. [${mdTitle}](${safeUrl}) — ${src}`);
+    } else {
+      lines.push(`${i + 1}. ${cleanTitle} — ${src}`);
+    }
+  }
+  lines.push('- *数据来源：[AIHOT](https://aihot.news)*');
+  return lines.join('\n');
+}
+
 function buildDigestMarkdown(report) {
   const lines = [];
   lines.push(`# 📊 A股每日市场复盘与选股简报 (${report.date})`);
@@ -283,6 +310,12 @@ function buildDigestMarkdown(report) {
 
   lines.push(buildLinkageSectionMarkdown(report.linkage));
   lines.push('');
+
+  const aiSection = buildAiHeadlinesSectionMarkdown(report.aiHeadlines);
+  if (aiSection) {
+    lines.push(aiSection);
+    lines.push('');
+  }
 
   lines.push('## 一、主要指数表现');
   lines.push('| 指数名称 | 最新点位 | 涨跌幅 | 成交额(亿) |');
@@ -731,6 +764,19 @@ async function generateDailyDigest(deps, trigger = 'manual') {
   const macroStateProvider = typeof deps?.getMacroState === 'function' ? deps.getMacroState : getMacroState;
   const linkage = buildLinkageBrief(macroStateProvider());
 
+  let aiHeadlines = [];
+  try {
+    const aiProvider = typeof deps?.getAiHeadlines === 'function' ? deps.getAiHeadlines : getTopAiHeadlines;
+    const rawHeadlines = aiProvider(3);
+    if (Array.isArray(rawHeadlines)) {
+      aiHeadlines = rawHeadlines
+        .filter(h => h && typeof h === 'object' && typeof h.title === 'string' && h.title.trim())
+        .slice(0, 3);
+    }
+  } catch {
+    aiHeadlines = [];
+  }
+
   const report = {
     id: bj.dateStr,
     date: bj.dateStr,
@@ -739,6 +785,7 @@ async function generateDailyDigest(deps, trigger = 'manual') {
     trigger,
     showTotalMarketValue: config.showTotalMarketValue !== false,
     linkage,
+    ...(aiHeadlines.length > 0 ? { aiHeadlines } : {}),
     indices,
     breadth,
     sectors,
@@ -852,5 +899,6 @@ module.exports = {
   getBeijingTimeParts,
   shouldAutoRunDigest,
   buildLinkageSectionMarkdown,
+  buildAiHeadlinesSectionMarkdown,
   buildDigestMarkdown
 };

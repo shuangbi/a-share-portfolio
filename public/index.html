@@ -943,6 +943,32 @@
           <div id="side-macro-incidents" class="side-macro-incidents"></div>
           <div id="side-macro-news" class="side-macro-news"></div>
         </section>
+
+        <!-- AIHOT AI Hotspots Panel -->
+        <section class="panel" id="side-aihot-panel" aria-label="AI 热点 · AIHOT">
+          <div class="panel-header compact">
+            <h2 class="panel-title">🤖 AI 热点 · AIHOT</h2>
+            <div class="btn-row">
+              <span id="aihot-status-badge" class="badge badge-neutral hidden"></span>
+              <button id="btn-side-aihot-refresh" class="btn btn-ghost btn-xs" title="刷新 AI 热点（服务端至少间隔 5 分钟拉取上游）">↻</button>
+            </div>
+          </div>
+          <div id="aihot-meta" class="aihot-meta muted">正在加载 AI 热点...</div>
+          <div id="aihot-error" class="aihot-error hidden" role="alert"></div>
+          <div id="aihot-content" class="aihot-content">
+            <div class="aihot-section">
+              <div class="aihot-section-title">热点榜 Top 10</div>
+              <ol id="aihot-hot-topics" class="aihot-list aihot-topics-list"></ol>
+            </div>
+            <div class="aihot-section">
+              <div class="aihot-section-title">24h 精选</div>
+              <ul id="aihot-selected-items" class="aihot-list aihot-items-list"></ul>
+            </div>
+          </div>
+          <div class="aihot-footer muted">
+            数据来源：<a href="https://aihot.news" target="_blank" rel="noopener noreferrer">AIHOT</a>（仅作事件面引用，不构成交易信号或打分）
+          </div>
+        </section>
       </aside>
     </main>
     </div>
