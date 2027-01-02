@@ -380,9 +380,21 @@
                 <span id="signal-events-meta" class="muted mono" style="font-size:11px;">滚动保留 90 天</span>
               </div>
               <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+                <button type="button" id="btn-calc-factor-attribution" class="btn btn-primary btn-xs">📊 计算因子归因</button>
                 <button type="button" id="btn-signal-events-resonance" class="chip-btn">仅看共振</button>
                 <button type="button" id="btn-refresh-signal-events" class="btn btn-ghost btn-xs">↻ 刷新日志</button>
               </div>
+            </div>
+            <div id="factor-attribution-panel" class="factor-attribution-panel hidden" aria-label="因子历史胜率归因">
+              <div class="factor-attribution-head">
+                <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+                  <strong>📈 因子历史胜率归因 (T+3 / T+5 / T+10)</strong>
+                  <span id="factor-attribution-status-badge" class="badge badge-neutral">待计算</span>
+                </div>
+                <span id="factor-attribution-meta" class="muted mono" style="font-size:11px;"></span>
+              </div>
+              <div id="factor-attribution-error" class="data-error-banner hidden" role="alert"></div>
+              <div id="factor-attribution-body"></div>
             </div>
             <div id="signal-events-error" class="data-error-banner hidden" role="alert"></div>
             <div id="signal-events-list" class="signal-events-list">

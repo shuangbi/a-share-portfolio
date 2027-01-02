@@ -142,6 +142,12 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     signalEventsList: document.getElementById('signal-events-list'),
     btnSignalEventsResonance: document.getElementById('btn-signal-events-resonance'),
     btnRefreshSignalEvents: document.getElementById('btn-refresh-signal-events'),
+    btnCalcFactorAttr: document.getElementById('btn-calc-factor-attribution'),
+    factorAttrPanel: document.getElementById('factor-attribution-panel'),
+    factorAttrStatusBadge: document.getElementById('factor-attribution-status-badge'),
+    factorAttrMeta: document.getElementById('factor-attribution-meta'),
+    factorAttrError: document.getElementById('factor-attribution-error'),
+    factorAttrBody: document.getElementById('factor-attribution-body'),
     paginationBar: document.getElementById('screener-pagination'),
     pageInfo: document.getElementById('screener-page-info'),
     pageSize: document.getElementById('screener-page-size'),
@@ -325,6 +331,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   }
   let signalEventsResonanceOnly = false;
   let signalEventsReqSeq = 0;
+  let factorAttrLoading = false;
 
   function formatSignedScore(v) {
     if (!isFiniteNum(v)) return '—';
@@ -688,6 +695,175 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       `);
     }
     els.signalEventsList.innerHTML = html.join('');
+  }
+
+  function showFactorAttributionError(message) {
+    if (!els.factorAttrError) return;
+    if (!message) {
+      els.factorAttrError.classList.add('hidden');
+      els.factorAttrError.innerHTML = '';
+      return;
+    }
+    els.factorAttrError.innerHTML = `
+      <div class="data-error-banner-body">
+        <div class="data-error-banner-title">因子历史胜率归因计算失败</div>
+        <div class="data-error-banner-detail">${esc(message)}</div>
+      </div>
+    `;
+    els.factorAttrError.classList.remove('hidden');
+  }
+
+  function fmtAttrTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    try {
+      return d.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
+    } catch {
+      return String(iso).slice(0, 19).replace('T', ' ');
+    }
+  }
+
+  function renderFactorAttribution(data) {
+    if (!els.factorAttrPanel || !els.factorAttrBody) return;
+    els.factorAttrPanel.classList.remove('hidden');
+
+    const horizons = Array.isArray(data?.horizons) && data.horizons.length > 0 ? data.horizons : [3, 5, 10];
+    const minSample = isFiniteNum(data?.minSample) ? Number(data.minSample) : 10;
+    const overallStatus = data?.status === 'ok' ? 'ok' : 'insufficient';
+    const counts = data?.counts && typeof data.counts === 'object' ? data.counts : {};
+    const factors = Array.isArray(data?.factors) ? data.factors : [];
+
+    if (els.factorAttrStatusBadge) {
+      els.factorAttrStatusBadge.className = `badge ${overallStatus === 'ok' ? 'badge-info' : 'badge-warn'}`;
+      els.factorAttrStatusBadge.textContent = overallStatus === 'ok'
+        ? `描述性统计 (最小样本 n≥${minSample})`
+        : '样本不足 · 暂无成熟样本，不下结论';
+    }
+    if (els.factorAttrMeta) {
+      els.factorAttrMeta.textContent = data?.generatedAt ? `计算时间 ${fmtAttrTime(data.generatedAt)}` : '';
+    }
+
+    const countsItems = [
+      `原始事件 ${Number(counts.rawEventCount) || 0}`,
+      `去重样本 ${Number(counts.dedupedSampleCount) || 0}`,
+      `排除模拟/无数据 ${Number(counts.excludedSimOrNoData) || 0}`,
+      `无因子旧事件 ${Number(counts.noFactorData) || 0}`,
+      `无入场日线 ${Number(counts.noEntryBar) || 0}`,
+      `K线不可用 ${Number(counts.klineUnavailable) || 0}`
+    ];
+
+    const headerCells = horizons.map(h => `<th>${esc(`T+${h}`)}</th>`).join('');
+    const rowsHtml = factors.map(f => {
+      const cells = horizons.map(h => {
+        const s = f?.horizons?.[h] || (Array.isArray(f?.horizons) ? f.horizons.find(x => Number(x?.horizon) === Number(h)) : null);
+        if (!s) {
+          return `<td class="factor-attr-cell"><span class="muted">—</span></td>`;
+        }
+        const sampleCount = Number(s.sampleCount) || 0;
+        const winCount = Number(s.winCount) || 0;
+        const pendingCount = Number(s.pendingCount) || 0;
+        const isInsufficient = s.status !== 'ok' || sampleCount < minSample;
+        const winRateText = isFiniteNum(s.winRatePct) ? `${Number(s.winRatePct).toFixed(2)}%` : '—';
+        const avgRetText = isFiniteNum(s.avgReturnPct) ? fmtPct(s.avgReturnPct) : '—';
+        const payoffText = isFiniteNum(s.payoffRatio) ? Number(s.payoffRatio).toFixed(2) : '—';
+        const maxDdText = isFiniteNum(s.maxDrawdownPct) ? `${Number(s.maxDrawdownPct).toFixed(2)}%` : '—';
+        const avgDdText = isFiniteNum(s.avgMaxDrawdownPct) ? `${Number(s.avgMaxDrawdownPct).toFixed(2)}%` : '—';
+        const badgeHtml = isInsufficient
+          ? `<span class="factor-attr-insufficient-badge">样本不足·不下结论</span>`
+          : '';
+        const pendingHtml = pendingCount > 0
+          ? `<span class="factor-attr-pending-tag mono">pending ${pendingCount}</span>`
+          : '';
+        return `
+          <td class="factor-attr-cell ${isInsufficient ? 'is-insufficient' : ''}">
+            <div class="factor-attr-metric-row">
+              <span class="muted">胜率</span>
+              <span class="mono"><strong>${esc(winRateText)}</strong> <span class="muted">(${winCount}/${sampleCount})</span></span>
+            </div>
+            <div class="factor-attr-metric-row">
+              <span class="muted">均收益</span>
+              <span class="mono ${pctClass(s.avgReturnPct)}">${esc(avgRetText)}</span>
+            </div>
+            <div class="factor-attr-metric-row">
+              <span class="muted">盈亏比</span>
+              <span class="mono">${esc(payoffText)}</span>
+            </div>
+            <div class="factor-attr-metric-row">
+              <span class="muted">最大回撤</span>
+              <span class="mono ${isFiniteNum(s.maxDrawdownPct) && Number(s.maxDrawdownPct) < 0 ? 'down-text' : 'flat-text'}">${esc(maxDdText)} <span class="muted">(均 ${esc(avgDdText)})</span></span>
+            </div>
+            ${(badgeHtml || pendingHtml) ? `<div class="factor-attr-tags">${badgeHtml}${pendingHtml}</div>` : ''}
+          </td>
+        `;
+      }).join('');
+      return `
+        <tr>
+          <td class="factor-attr-factor-col">
+            <div class="factor-attr-factor-label">${esc(f?.label || f?.key || '—')}</div>
+            <div class="mono muted" style="font-size:10.5px;">${esc(f?.key || '')}</div>
+          </td>
+          ${cells}
+        </tr>
+      `;
+    }).join('');
+
+    const disclaimerText = data?.disclaimer
+      || '描述性统计，非未来收益预测或投资推荐；入场价取触发日日线收盘价，未含交易成本与滑点；样本仅含已触发信号，存在选择偏差；同一事件若命中多个因子标签会分别计入各因子，存在重复计入。';
+
+    els.factorAttrBody.innerHTML = `
+      <div class="factor-attr-counts-strip">
+        ${countsItems.map(txt => `<span class="factor-attr-count-chip mono">${esc(txt)}</span>`).join('')}
+      </div>
+      <div class="table-wrap">
+        <table class="data-table factor-attr-table">
+          <thead>
+            <tr>
+              <th>因子（固定组序）</th>
+              ${headerCells}
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml || `<tr><td colspan="${horizons.length + 1}" class="empty-state">暂无因子数据</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      <div class="factor-attr-disclaimer">${esc(disclaimerText)}</div>
+    `;
+  }
+
+  async function loadFactorAttribution() {
+    if (!els.btnCalcFactorAttr || !els.factorAttrPanel || factorAttrLoading) return;
+    factorAttrLoading = true;
+    els.btnCalcFactorAttr.disabled = true;
+    const origText = els.btnCalcFactorAttr.textContent;
+    els.btnCalcFactorAttr.textContent = '⏳ 计算中...';
+    els.factorAttrPanel.classList.remove('hidden');
+    showFactorAttributionError(null);
+    if (els.factorAttrStatusBadge) {
+      els.factorAttrStatusBadge.className = 'badge badge-neutral';
+      els.factorAttrStatusBadge.textContent = '计算中...';
+    }
+    try {
+      const data = await api('/api/signal-events/factor-attribution');
+      showFactorAttributionError(null);
+      renderFactorAttribution(data);
+    } catch (err) {
+      const msg = err?.message || '网络请求失败';
+      showFactorAttributionError(msg);
+      if (els.factorAttrStatusBadge) {
+        els.factorAttrStatusBadge.className = 'badge badge-down';
+        els.factorAttrStatusBadge.textContent = '计算失败';
+      }
+      if (els.factorAttrBody) {
+        els.factorAttrBody.innerHTML = '<div class="empty-state">因子历史胜率归因计算失败，请查看上方错误提示</div>';
+      }
+      showToast('因子归因失败', msg, 'warn');
+    } finally {
+      factorAttrLoading = false;
+      els.btnCalcFactorAttr.disabled = false;
+      els.btnCalcFactorAttr.textContent = origText;
+    }
   }
 
   async function loadSignalEvents() {
@@ -1536,6 +1712,10 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
 
   els.btnRefreshSignalEvents?.addEventListener('click', () => {
     loadSignalEvents();
+  });
+
+  els.btnCalcFactorAttr?.addEventListener('click', () => {
+    loadFactorAttribution();
   });
 
   els.btnSignalEventsResonance?.addEventListener('click', () => {
