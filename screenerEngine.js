@@ -22,6 +22,36 @@ const PATTERN_INDICATOR_MAP = {
 
 const VALID_PATTERNS = ['any', ...Object.keys(PATTERN_INDICATOR_MAP)];
 const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+const ANALYZE_CAP = 80;
+
+const EXCLUSION_REASON_META = {
+  invalid_quote: { label: '行情数据不可用', category: 'dataUnavailable' },
+  index_excluded: { label: '指数排除', category: 'quote' },
+  board_mismatch: { label: '板块不符', category: 'quote' },
+  keyword_mismatch: { label: '关键词不符', category: 'quote' },
+  price_range: { label: '价格超范围', category: 'quote' },
+  change_pct_range: { label: '涨跌幅超范围', category: 'quote' },
+  amount_below_min: { label: '成交额不足', category: 'quote' },
+  kline_unavailable: { label: 'K线数据不可用', category: 'dataUnavailable' },
+  kline_error: { label: 'K线拉取异常', category: 'dataUnavailable' },
+  tech_no_analysis: { label: '技术分析无结果', category: 'dataUnavailable' },
+  volume_ratio: { label: '量比不符', category: 'technical' },
+  rsi6: { label: 'RSI6 超限', category: 'technical' },
+  rsi14: { label: 'RSI14 不足', category: 'technical' },
+  risk_alert: { label: '风控警示剔除', category: 'technical' },
+  min_score: { label: '评分不足', category: 'technical' },
+  action_level: { label: '信号级别不符', category: 'technical' },
+  ma_trend: { label: '均线/MACD趋势不符', category: 'technical' },
+  pattern: { label: 'K线形态不符', category: 'technical' },
+  daily_kline_unavailable: { label: '日线数据不可用', category: 'dataUnavailable' },
+  daily_kline_error: { label: '日线拉取异常', category: 'dataUnavailable' },
+  limit_up: { label: '近期无涨停', category: 'limitUp' },
+  price_pos_no_data: { label: '价格位置数据不足', category: 'dataUnavailable' },
+  price_position: { label: '60日位置过高', category: 'pricePosition' },
+  rs10_index_unavailable: { label: 'RS基准沪指不可用', category: 'dataUnavailable' },
+  rs10_bars_insufficient: { label: 'RS日线不足11根', category: 'dataUnavailable' },
+  rs10: { label: '相对强弱RS10不足', category: 'rs10' }
+};
 
 function getScreenersFile() {
   return path.join(resolveDataDir(DEFAULT_DATA_DIR), 'screeners.json');
@@ -271,6 +301,7 @@ function writeLastScreenerResult(payload) {
     metaText: String(payload?.metaText || ''),
     period: String(payload?.period || '101'),
     results: Array.isArray(payload?.results) ? payload.results : [],
+    ...(isPlainObject(payload?.funnel) ? { funnel: payload.funnel } : {}),
     savedAt: payload?.savedAt || new Date().toISOString()
   };
   atomicWriteJson(lastResultFile, data, { backup: false });
@@ -435,21 +466,25 @@ async function fetchSinaMarketTop(limit = 80) {
   }
 }
 
+function isCriterionSet(val) {
+  return val !== null && val !== undefined;
+}
+
 function needsTechnicalEvaluation(criteria) {
   return (
-    criteria.minVolumeRatio !== null ||
-    criteria.maxVolumeRatio !== null ||
-    criteria.minRsi6 !== null ||
-    criteria.maxRsi6 !== null ||
-    criteria.minRsi14 !== null ||
-    criteria.minRs10Pct !== null ||
+    isCriterionSet(criteria.minVolumeRatio) ||
+    isCriterionSet(criteria.maxVolumeRatio) ||
+    isCriterionSet(criteria.minRsi6) ||
+    isCriterionSet(criteria.maxRsi6) ||
+    isCriterionSet(criteria.minRsi14) ||
+    isCriterionSet(criteria.minRs10Pct) ||
     Boolean(criteria.excludeRiskAlert) ||
-    criteria.minScore !== null ||
+    isCriterionSet(criteria.minScore) ||
     (criteria.actionLevels && criteria.actionLevels.length > 0) ||
     (criteria.maTrend && criteria.maTrend !== 'any') ||
     (criteria.pattern && criteria.pattern !== 'any') ||
-    (criteria.limitUpLookbackDays !== null && criteria.limitUpLookbackDays > 0) ||
-    (criteria.maxPricePosPct !== null && criteria.maxPricePosPct > 0)
+    (isCriterionSet(criteria.limitUpLookbackDays) && criteria.limitUpLookbackDays > 0) ||
+    (isCriterionSet(criteria.maxPricePosPct) && criteria.maxPricePosPct > 0)
   );
 }
 
@@ -463,76 +498,85 @@ function isValidLiveQuote(quote) {
   );
 }
 
-function matchQuoteCriteria(quote, criteria) {
-  if (!isValidLiveQuote(quote) || quote.isIndex) return false;
+function classifyQuoteExclusion(quote, criteria) {
+  if (!isValidLiveQuote(quote)) return 'invalid_quote';
+  if (quote.isIndex) return 'index_excluded';
   if (criteria.boards && criteria.boards.length > 0 && !criteria.boards.includes(quote.board)) {
-    return false;
+    return 'board_mismatch';
   }
   if (criteria.keywords) {
     const kw = criteria.keywords.toLowerCase();
     const hay = `${quote.symbol} ${quote.code} ${quote.name}`.toLowerCase();
-    if (!hay.includes(kw)) return false;
+    if (!hay.includes(kw)) return 'keyword_mismatch';
   }
   const price = Number(quote.price);
-  if (criteria.minPrice !== null && price < criteria.minPrice) return false;
-  if (criteria.maxPrice !== null && price > criteria.maxPrice) return false;
-  if (criteria.minChangePct !== null && (!Number.isFinite(Number(quote.changePct)) || Number(quote.changePct) < criteria.minChangePct)) return false;
-  if (criteria.maxChangePct !== null && (!Number.isFinite(Number(quote.changePct)) || Number(quote.changePct) > criteria.maxChangePct)) return false;
+  if (isCriterionSet(criteria.minPrice) && price < criteria.minPrice) return 'price_range';
+  if (isCriterionSet(criteria.maxPrice) && price > criteria.maxPrice) return 'price_range';
+  if (isCriterionSet(criteria.minChangePct) && (!Number.isFinite(Number(quote.changePct)) || Number(quote.changePct) < criteria.minChangePct)) return 'change_pct_range';
+  if (isCriterionSet(criteria.maxChangePct) && (!Number.isFinite(Number(quote.changePct)) || Number(quote.changePct) > criteria.maxChangePct)) return 'change_pct_range';
 
   const amountYi = (Number(quote.amount) || 0) / 1e8;
-  if (criteria.minAmountYi !== null && amountYi < criteria.minAmountYi) return false;
-  return true;
+  if (isCriterionSet(criteria.minAmountYi) && amountYi < criteria.minAmountYi) return 'amount_below_min';
+  return null;
 }
 
-function matchTechnicalCriteria(analysis, quote, criteria) {
+function matchQuoteCriteria(quote, criteria) {
+  return classifyQuoteExclusion(quote, criteria) === null;
+}
+
+function classifyTechnicalExclusion(analysis, quote, criteria) {
   const ind = analysis?.indicators || {};
   const volRatio = ind.volRatio ?? ind.volumeRatio ?? quote.marketVolumeRatio ?? null;
   const rsi6 = ind.rsi6 ?? null;
 
-  if (criteria.minVolumeRatio !== null && (volRatio === null || volRatio < criteria.minVolumeRatio)) {
-    return false;
+  if (isCriterionSet(criteria.minVolumeRatio) && (volRatio === null || volRatio < criteria.minVolumeRatio)) {
+    return 'volume_ratio';
   }
-  if (criteria.maxVolumeRatio !== null && (volRatio === null || volRatio > criteria.maxVolumeRatio)) {
-    return false;
+  if (isCriterionSet(criteria.maxVolumeRatio) && (volRatio === null || volRatio > criteria.maxVolumeRatio)) {
+    return 'volume_ratio';
   }
-  if (criteria.minRsi6 !== null && (rsi6 === null || rsi6 < criteria.minRsi6)) {
-    return false;
+  if (isCriterionSet(criteria.minRsi6) && (rsi6 === null || rsi6 < criteria.minRsi6)) {
+    return 'rsi6';
   }
-  if (criteria.maxRsi6 !== null && (rsi6 === null || rsi6 > criteria.maxRsi6)) {
-    return false;
+  if (isCriterionSet(criteria.maxRsi6) && (rsi6 === null || rsi6 > criteria.maxRsi6)) {
+    return 'rsi6';
   }
-  if (criteria.minRsi14 !== null && (ind.rsi14 === null || ind.rsi14 === undefined || ind.rsi14 < criteria.minRsi14)) {
-    return false;
+  if (isCriterionSet(criteria.minRsi14) && (ind.rsi14 === null || ind.rsi14 === undefined || ind.rsi14 < criteria.minRsi14)) {
+    return 'rsi14';
   }
   if (criteria.excludeRiskAlert && ind.riskAlert && ['danger', 'warn', 'caution'].includes(ind.riskAlert.level)) {
-    return false;
+    return 'risk_alert';
   }
-  if (criteria.minScore !== null && (analysis.score === undefined || analysis.score < criteria.minScore)) {
-    return false;
+  if (isCriterionSet(criteria.minScore) && (analysis.score === undefined || analysis.score === null || analysis.score < criteria.minScore)) {
+    return 'min_score';
   }
   if (criteria.actionLevels && criteria.actionLevels.length > 0) {
-    if (!criteria.actionLevels.includes(analysis.actionLevel)) return false;
+    if (!criteria.actionLevels.includes(analysis.actionLevel)) return 'action_level';
   }
   if (criteria.maTrend === 'bullish') {
     if (!(ind.ma5 && ind.ma10 && ind.ma20 && ind.ma5 > ind.ma10 && ind.ma10 > ind.ma20)) {
-      return false;
+      return 'ma_trend';
     }
   } else if (criteria.maTrend === 'above_ma20') {
     if (!(ind.ma20 && quote.price >= ind.ma20)) {
-      return false;
+      return 'ma_trend';
     }
   } else if (criteria.maTrend === 'macd_bull') {
     const dif = ind.macdDif ?? ind.dif;
     const dea = ind.macdDea ?? ind.dea;
     if (!(dif !== undefined && dea !== undefined && dif > dea)) {
-      return false;
+      return 'ma_trend';
     }
   }
   const patternKey = PATTERN_INDICATOR_MAP[criteria.pattern];
   if (patternKey && !ind[patternKey]) {
-    return false;
+    return 'pattern';
   }
-  return true;
+  return null;
+}
+
+function matchTechnicalCriteria(analysis, quote, criteria) {
+  return classifyTechnicalExclusion(analysis, quote, criteria) === null;
 }
 
 async function buildCandidateQuotes(screener, deps) {
@@ -631,11 +675,28 @@ async function runScreener(screener, deps) {
 
   const { candidateQuotes, universeSource, missingSymbols = [] } = await buildCandidateQuotes(screener, deps);
 
-  const quotePassed = candidateQuotes.filter(q => matchQuoteCriteria(q, criteria));
+  const exclusionCounts = {};
+  const addExclusion = (reasonKey) => {
+    const key = EXCLUSION_REASON_META[reasonKey] ? reasonKey : 'kline_unavailable';
+    exclusionCounts[key] = (exclusionCounts[key] || 0) + 1;
+  };
+
+  const quotePassed = [];
+  let quoteStageExcluded = 0;
+  for (const q of candidateQuotes) {
+    const reason = classifyQuoteExclusion(q, criteria);
+    if (reason) {
+      addExclusion(reason);
+      quoteStageExcluded += 1;
+    } else {
+      quotePassed.push(q);
+    }
+  }
+
   const checkTech = needsTechnicalEvaluation(criteria);
-  const needLimitUp = criteria.limitUpLookbackDays !== null && criteria.limitUpLookbackDays > 0;
-  const needMaxPos = criteria.maxPricePosPct !== null && criteria.maxPricePosPct > 0;
-  const needRs10 = criteria.minRs10Pct !== null && criteria.minRs10Pct !== undefined;
+  const needLimitUp = isCriterionSet(criteria.limitUpLookbackDays) && criteria.limitUpLookbackDays > 0;
+  const needMaxPos = isCriterionSet(criteria.maxPricePosPct) && criteria.maxPricePosPct > 0;
+  const needRs10 = isCriterionSet(criteria.minRs10Pct);
   const needDailyEval = needLimitUp || needMaxPos || needRs10;
 
   let indexRet10Pct = null;
@@ -655,7 +716,10 @@ async function runScreener(screener, deps) {
       indexRet10Pct = null;
     }
   }
-  const toAnalyze = quotePassed.slice(0, 80);
+  const toAnalyze = quotePassed.slice(0, ANALYZE_CAP);
+  const truncatedCount = Math.max(0, quotePassed.length - toAnalyze.length);
+  let techStageExcluded = 0;
+  let dailyStageExcluded = 0;
 
   const results = [];
   const batchSize = 8;
@@ -676,20 +740,38 @@ async function runScreener(screener, deps) {
           primaryBars = klineRes.bars;
           primarySource = klineRes.source;
           if (primarySource === 'sim' || primarySource === 'no_data') {
-            if (checkTech) return;
+            if (checkTech) {
+              addExclusion('kline_unavailable');
+              techStageExcluded += 1;
+              return;
+            }
             klineUnavailable = true;
           } else {
             const micro = recordTickAndGetMicrostructure(quote);
             analysis = analyzeShortTermSignals(primaryBars, micro);
           }
         } catch {
-          if (checkTech) return;
+          if (checkTech) {
+            addExclusion('kline_error');
+            techStageExcluded += 1;
+            return;
+          }
           analysis = null;
         }
       }
 
-      if (checkTech && (!analysis || !matchTechnicalCriteria(analysis, quote, criteria))) {
-        return;
+      if (checkTech) {
+        if (!analysis) {
+          addExclusion('tech_no_analysis');
+          techStageExcluded += 1;
+          return;
+        }
+        const techReason = classifyTechnicalExclusion(analysis, quote, criteria);
+        if (techReason) {
+          addExclusion(techReason);
+          techStageExcluded += 1;
+          return;
+        }
       }
 
       let extraReasons = [];
@@ -705,29 +787,58 @@ async function runScreener(screener, deps) {
             dailySource = dRes.source;
           }
           if (dailySource === 'sim' || dailySource === 'no_data') {
+            addExclusion('daily_kline_unavailable');
+            dailyStageExcluded += 1;
             return;
           }
           if (needLimitUp) {
             const bInfo = getBoardInfo(quote.symbol);
             limitUpInfo = detectRecentLimitUp(dailyBars, bInfo.limitPct, quote.name, criteria.limitUpLookbackDays);
-            if (!limitUpInfo.matched) return;
+            if (!limitUpInfo.matched) {
+              addExclusion('limit_up');
+              dailyStageExcluded += 1;
+              return;
+            }
             const dayLabel = limitUpInfo.latestDaysAgo === 0 ? '今日' : `${limitUpInfo.latestDaysAgo}日前`;
             extraReasons.push(`近${criteria.limitUpLookbackDays}日有涨停(${limitUpInfo.count}次, ${dayLabel})`);
           }
           if (needMaxPos) {
             posInfo = calcPriceRangePosition(dailyBars, 60);
-            if (!posInfo || posInfo.posPct > criteria.maxPricePosPct) return;
+            if (!posInfo) {
+              addExclusion('price_pos_no_data');
+              dailyStageExcluded += 1;
+              return;
+            }
+            if (posInfo.posPct > criteria.maxPricePosPct) {
+              addExclusion('price_position');
+              dailyStageExcluded += 1;
+              return;
+            }
             extraReasons.push(`近60日低位(${posInfo.posPct}%, 回撤${posInfo.drawdownFromHighPct}%)`);
           }
           if (needRs10) {
-            if (indexRet10Pct === null) return;
-            if (!Array.isArray(dailyBars) || dailyBars.length < 11 || dailyBars[dailyBars.length - 11].close <= 0) return;
+            if (indexRet10Pct === null) {
+              addExclusion('rs10_index_unavailable');
+              dailyStageExcluded += 1;
+              return;
+            }
+            if (!Array.isArray(dailyBars) || dailyBars.length < 11 || dailyBars[dailyBars.length - 11].close <= 0) {
+              addExclusion('rs10_bars_insufficient');
+              dailyStageExcluded += 1;
+              return;
+            }
             const stockRet10Pct = ((dailyBars[dailyBars.length - 1].close - dailyBars[dailyBars.length - 11].close) / dailyBars[dailyBars.length - 11].close) * 100;
             const rs10 = stockRet10Pct - indexRet10Pct;
-            if (rs10 < criteria.minRs10Pct) return;
+            if (rs10 < criteria.minRs10Pct) {
+              addExclusion('rs10');
+              dailyStageExcluded += 1;
+              return;
+            }
             extraReasons.push(`相对沪指10日+${rs10.toFixed(1)}%`);
           }
         } catch {
+          addExclusion('daily_kline_error');
+          dailyStageExcluded += 1;
           return;
         }
       }
@@ -756,6 +867,7 @@ async function runScreener(screener, deps) {
         limitUpDaysAgo: limitUpInfo?.latestDaysAgo ?? null,
         pricePos60Pct: posInfo?.posPct ?? null,
         reasons: [...extraReasons, ...(analysis?.reasons ?? [])],
+        ...(isPlainObject(analysis?.factorBreakdown) ? { factorBreakdown: analysis.factorBreakdown } : {}),
         source: rowSource,
         ...(primarySource ? { klineSource: primarySource } : {})
       });
@@ -769,6 +881,49 @@ async function runScreener(screener, deps) {
     return Number.isNaN(pctDiff) ? 0 : pctDiff;
   });
 
+  const exclusionSummary = {
+    quote: 0,
+    dataUnavailable: 0,
+    technical: 0,
+    limitUp: 0,
+    pricePosition: 0,
+    rs10: 0
+  };
+  const exclusionReasons = [];
+  for (const [key, count] of Object.entries(exclusionCounts)) {
+    if (!count) continue;
+    const meta = EXCLUSION_REASON_META[key] || { label: key, category: 'dataUnavailable' };
+    exclusionSummary[meta.category] = (exclusionSummary[meta.category] || 0) + count;
+    exclusionReasons.push({ key, label: meta.label, category: meta.category, count });
+  }
+  exclusionReasons.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+
+  const excludedTotal = quoteStageExcluded + techStageExcluded + dailyStageExcluded;
+  const techPassedCount = toAnalyze.length - techStageExcluded;
+  const funnel = {
+    scanned: candidateQuotes.length,
+    missingQuotes: missingSymbols.length,
+    quotePassed: quotePassed.length,
+    analyzed: toAnalyze.length,
+    analyzeCap: ANALYZE_CAP,
+    truncated: truncatedCount,
+    truncatedReason: truncatedCount > 0
+      ? `行情初筛通过 ${quotePassed.length} 只，受单次深度分析上限 ${ANALYZE_CAP} 只限制，截断 ${truncatedCount} 只`
+      : null,
+    matched: results.length,
+    excludedTotal,
+    conserved: (excludedTotal + results.length + truncatedCount) === candidateQuotes.length,
+    stages: [
+      { key: 'quote', label: '行情初筛', input: candidateQuotes.length, passed: quotePassed.length, excluded: quoteStageExcluded },
+      { key: 'truncate', label: `分析截断(${ANALYZE_CAP}上限)`, input: quotePassed.length, passed: toAnalyze.length, excluded: truncatedCount },
+      { key: 'technical', label: '技术条件', input: toAnalyze.length, passed: techPassedCount, excluded: techStageExcluded },
+      { key: 'daily', label: '涨停/位置/RS', input: techPassedCount, passed: results.length, excluded: dailyStageExcluded }
+    ],
+    exclusionSummary,
+    exclusionReasons,
+    exclusionCounts
+  };
+
   return {
     screenerId: screener.id,
     screenerName: screener.name,
@@ -779,18 +934,23 @@ async function runScreener(screener, deps) {
     scannedCount: candidateQuotes.length,
     missingCount: missingSymbols.length,
     matchedCount: results.length,
+    funnel,
     runAt: new Date().toISOString(),
     results
   };
 }
 
 module.exports = {
+  ANALYZE_CAP,
+  EXCLUSION_REASON_META,
   readScreeners,
   writeScreeners,
   readLastScreenerResult,
   writeLastScreenerResult,
   sanitizeScreener,
   buildCandidateQuotes,
+  classifyQuoteExclusion,
+  classifyTechnicalExclusion,
   matchQuoteCriteria,
   matchTechnicalCriteria,
   runScreener,

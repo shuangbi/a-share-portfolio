@@ -134,7 +134,13 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     resultsPanel: document.getElementById('screener-results-panel'),
     resultsTitle: document.getElementById('screener-results-title'),
     resultsMeta: document.getElementById('screener-results-meta'),
+    funnelBar: document.getElementById('screener-funnel-bar'),
     resultsTbody: document.getElementById('screener-results-tbody'),
+    signalEventsMeta: document.getElementById('signal-events-meta'),
+    signalEventsError: document.getElementById('signal-events-error'),
+    signalEventsList: document.getElementById('signal-events-list'),
+    btnSignalEventsResonance: document.getElementById('btn-signal-events-resonance'),
+    btnRefreshSignalEvents: document.getElementById('btn-refresh-signal-events'),
     paginationBar: document.getElementById('screener-pagination'),
     pageInfo: document.getElementById('screener-page-info'),
     pageSize: document.getElementById('screener-page-size'),
@@ -234,6 +240,176 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   let resultPeriod = '101';
   let resultPage = 1;
   let resultPageSize = 10;
+  let currentFunnel = null;
+  let expandedFactorKeys = new Set();
+  let signalEventsResonanceOnly = false;
+  let signalEventsReqSeq = 0;
+
+  function formatSignedScore(v) {
+    if (!isFiniteNum(v)) return '—';
+    const n = Number(v);
+    return `${n >= 0 ? '+' : ''}${n}`;
+  }
+
+  function renderFunnelBar(funnel) {
+    const el = els.funnelBar;
+    if (!el) return;
+    if (!funnel || typeof funnel !== 'object' || !isFiniteNum(funnel.scanned)) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+
+    const scanned = Number(funnel.scanned) || 0;
+    const quotePassed = isFiniteNum(funnel.quotePassed) ? Number(funnel.quotePassed) : null;
+    const analyzed = isFiniteNum(funnel.analyzed) ? Number(funnel.analyzed) : null;
+    const analyzeCap = isFiniteNum(funnel.analyzeCap) ? Number(funnel.analyzeCap) : 80;
+    const truncated = Math.max(0, Number(funnel.truncated) || 0);
+    const matched = Number(funnel.matched) || 0;
+    const excludedTotal = isFiniteNum(funnel.excludedTotal) ? Number(funnel.excludedTotal) : null;
+    const missingQuotes = Math.max(0, Number(funnel.missingQuotes) || 0);
+    const isAggregated = Boolean(funnel.aggregated);
+    const conserved = excludedTotal !== null
+      ? (excludedTotal + matched + truncated) === scanned
+      : Boolean(funnel.conserved);
+
+    const flowParts = [
+      `<span class="funnel-step"><strong>扫描</strong> <span class="mono">${scanned}</span></span>`
+    ];
+    if (quotePassed !== null) {
+      flowParts.push(`<span class="funnel-arrow">→</span><span class="funnel-step"><strong>候选(行情通过)</strong> <span class="mono">${quotePassed}</span></span>`);
+    }
+    if (truncated > 0) {
+      flowParts.push(`<span class="funnel-arrow">→</span><span class="funnel-step is-truncated"><strong>截断</strong> <span class="mono">${truncated}</span></span>`);
+    }
+    if (analyzed !== null) {
+      flowParts.push(`<span class="funnel-arrow">→</span><span class="funnel-step"><strong>分析</strong> <span class="mono">${analyzed}</span></span>`);
+    }
+    flowParts.push(`<span class="funnel-arrow">→</span><span class="funnel-step is-matched"><strong>命中</strong> <span class="mono">${matched}</span></span>`);
+
+    const reasons = Array.isArray(funnel.exclusionReasons) ? funnel.exclusionReasons.filter(r => r && Number(r.count) > 0) : [];
+    const reasonsHtml = reasons.length > 0
+      ? `<div class="funnel-reasons-row">
+          <span class="muted" style="font-size:11px;">剔除原因：</span>
+          ${reasons.map(r => {
+            const cls = r.category === 'dataUnavailable' ? 'is-nodata' : '';
+            return `<span class="funnel-reason-chip ${cls}">${esc(r.label || r.key)} <span class="mono">${Number(r.count)}</span></span>`;
+          }).join('')}
+        </div>`
+      : '';
+
+    const truncHtml = truncated > 0
+      ? `<div class="funnel-trunc-banner">⚠️ ${esc(funnel.truncatedReason || `受单次分析上限 ${analyzeCap} 只限制，已截断 ${truncated} 只未进入技术/日线分析`)}</div>`
+      : '';
+
+    const conserveHtml = excludedTotal !== null
+      ? `<span class="funnel-conserve ${conserved ? 'ok' : 'warn'}" title="各阶段剔除 + 命中 + 截断 = 扫描总数">
+          ${conserved ? '✓ 守恒' : '⚠ 不守恒'}：${excludedTotal} + ${matched} + ${truncated} = ${scanned}
+        </span>`
+      : '';
+
+    const missingHtml = missingQuotes > 0
+      ? `<span class="muted" style="font-size:11px;">行情缺失 ${missingQuotes} 只（未计入扫描数）</span>`
+      : '';
+
+    const scopeNote = isAggregated
+      ? `<span class="muted" style="font-size:11px;">${esc(funnel.scopeNote || '多策略累计人次')}</span>`
+      : '';
+
+    el.innerHTML = `
+      <div class="funnel-head-row">
+        <div class="funnel-flow">${flowParts.join('')}</div>
+        <div class="funnel-meta">${scopeNote}${missingHtml}${conserveHtml}</div>
+      </div>
+      ${truncHtml}
+      ${reasonsHtml}
+    `;
+    el.classList.remove('hidden');
+  }
+
+  function aggregateFunnels(funnelList, strategyCount) {
+    const valid = (Array.isArray(funnelList) ? funnelList : []).filter(f => f && typeof f === 'object' && isFiniteNum(f.scanned));
+    if (valid.length === 0) return null;
+    let scanned = 0;
+    let missingQuotes = 0;
+    let quotePassed = 0;
+    let analyzed = 0;
+    let truncated = 0;
+    let matched = 0;
+    let excludedTotal = 0;
+    const reasonMap = new Map();
+    for (const f of valid) {
+      scanned += Number(f.scanned) || 0;
+      missingQuotes += Number(f.missingQuotes) || 0;
+      quotePassed += Number(f.quotePassed) || 0;
+      analyzed += Number(f.analyzed) || 0;
+      truncated += Number(f.truncated) || 0;
+      matched += Number(f.matched) || 0;
+      excludedTotal += Number(f.excludedTotal) || 0;
+      for (const r of (Array.isArray(f.exclusionReasons) ? f.exclusionReasons : [])) {
+        if (!r || !r.key || !(Number(r.count) > 0)) continue;
+        const prev = reasonMap.get(r.key);
+        if (prev) prev.count += Number(r.count);
+        else reasonMap.set(r.key, { key: r.key, label: r.label || r.key, category: r.category || 'quote', count: Number(r.count) });
+      }
+    }
+    const exclusionReasons = [...reasonMap.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+    return {
+      aggregated: true,
+      scopeNote: `${strategyCount} 个策略累计口径（命中数未去重）`,
+      scanned,
+      missingQuotes,
+      quotePassed,
+      analyzed,
+      analyzeCap: 80,
+      truncated,
+      truncatedReason: truncated > 0 ? `合计有 ${truncated} 次候选因单策略 80 只分析上限被截断` : null,
+      matched,
+      excludedTotal,
+      conserved: (excludedTotal + matched + truncated) === scanned,
+      exclusionReasons
+    };
+  }
+
+  function buildFactorBreakdownHtml(fb) {
+    if (!fb || typeof fb !== 'object' || !Array.isArray(fb.groups)) return '';
+    const groupsHtml = fb.groups.map(g => {
+      const items = Array.isArray(g.items) ? g.items : [];
+      const subtotal = Number(g.subtotal) || 0;
+      const isZero = subtotal === 0 && items.length === 0;
+      const itemsHtml = items.length > 0
+        ? `<ul class="factor-item-list">${items.map(it => {
+            const d = Number(it.delta) || 0;
+            const cls = d > 0 ? 'up-text' : d < 0 ? 'down-text' : 'flat-text';
+            return `<li><span>${esc(it.reason || '—')}</span><span class="mono ${cls}">${formatSignedScore(d)}</span></li>`;
+          }).join('')}</ul>`
+        : '<div class="muted" style="font-size:10.5px;">无触发项</div>';
+      const subCls = subtotal > 0 ? 'up-text' : subtotal < 0 ? 'down-text' : 'flat-text';
+      return `
+        <div class="factor-group-card ${isZero ? 'is-empty' : ''}">
+          <div class="factor-group-head">
+            <span>${esc(g.label || g.key || '其他')}</span>
+            <strong class="mono ${subCls}">${formatSignedScore(subtotal)}</strong>
+          </div>
+          ${itemsHtml}
+        </div>
+      `;
+    }).join('');
+    const totalScore = isFiniteNum(fb.totalScore) ? Number(fb.totalScore) : null;
+    const sumCheck = isFiniteNum(fb.sumCheck) ? Number(fb.sumCheck) : null;
+    const clampedNote = isFiniteNum(fb.clampedDelta) && Number(fb.clampedDelta) !== 0
+      ? `（原始 ${formatSignedScore(fb.rawScore)}，截断调整 ${formatSignedScore(fb.clampedDelta)} 已归入「其他」）`
+      : '';
+    return `
+      <div class="factor-breakdown-box">
+        <div class="factor-breakdown-head">
+          <span>因子分组小计汇总${totalScore !== null ? ` · 总分 <strong class="mono">${formatSignedScore(totalScore)}</strong>` : ''}${sumCheck !== null && totalScore !== null ? ` <span class="muted mono">(${sumCheck === totalScore ? '✓ 小计和=总分' : `小计和=${sumCheck}`})</span>` : ''}${esc(clampedNote)}</span>
+          <span class="factor-disclaimer-tag">${esc(fb.disclaimer || '分组为解释用途，非新评分体系')}</span>
+        </div>
+        <div class="factor-groups-grid">${groupsHtml}</div>
+      </div>
+    `;
+  }
 
   function renderScreenerResultsPage() {
     if (!resultRows || resultRows.length === 0) {
@@ -257,7 +433,13 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       const resBadge = isResonance
         ? `<span class="resonance-badge ${hitCount >= 3 ? 'high' : ''}" title="命中策略：${esc((r.matchedScreeners || []).join(' + '))}">🔥 ${hitCount}策略共振</span>`
         : '';
-      return `
+      const hasFb = Boolean(r.factorBreakdown && Array.isArray(r.factorBreakdown.groups) && r.factorBreakdown.groups.length > 0);
+      const rowKey = `${r.symbol || ''}::${r.period || resultPeriod}`;
+      const isExpanded = hasFb && expandedFactorKeys.has(rowKey);
+      const factorBtn = hasFb
+        ? `<button type="button" class="btn btn-ghost btn-xs factor-toggle-btn ${isExpanded ? 'active' : ''}" data-factor-key="${esc(rowKey)}" title="展开/收起因子分组小计">${isExpanded ? '收起因子 ▴' : '因子拆分 ▾'}</button>`
+        : '';
+      const mainRow = `
       <tr class="${rowCls}" data-symbol="${esc(r.symbol)}" data-name="${esc(r.name)}" data-period="${esc(r.period || resultPeriod)}" title="点击查看个股详情与K线">
         <td>
           <div class="stock-cell">
@@ -273,9 +455,12 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         <td class="num mono ${pctClass(r.changePct)}">${fmtPct(r.changePct)}</td>
         <td class="num mono">${fmtNum(r.amountYi)}</td>
         <td>
-          <span class="badge ${signalBadgeClass(r.actionLevel)}" title="${esc((r.reasons || []).join('；'))}">
-            ${esc(r.action || '—')} (${isFiniteNum(r.score) ? `${Number(r.score) >= 0 ? '+' : ''}${r.score}` : '—'})
-          </span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="badge ${signalBadgeClass(r.actionLevel)}" title="${esc((r.reasons || []).join('；'))}">
+              ${esc(r.action || '—')} (${formatSignedScore(r.score)})
+            </span>
+            ${factorBtn}
+          </div>
           ${r.reasons?.length ? `<div class="muted" style="font-size:11px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(r.reasons.join('；'))}">${esc(r.reasons.slice(0, 2).join(' · '))}</div>` : ''}
         </td>
         <td class="num mono">${r.rsi6 ?? '—'} / ${r.volumeRatio ?? '—'}</td>
@@ -287,6 +472,10 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         </td>
       </tr>
     `;
+      const detailRow = isExpanded
+        ? `<tr class="factor-detail-row"><td colspan="8">${buildFactorBreakdownHtml(r.factorBreakdown)}</td></tr>`
+        : '';
+      return mainRow + detailRow;
     }).join('');
 
     if (els.paginationBar && els.pageInfo && els.pageButtons) {
@@ -314,14 +503,127 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     }
   }
 
-  function renderScreenerResults(title, metaText, rows, period = '101') {
+  function renderScreenerResults(title, metaText, rows, period = '101', funnel = null) {
     els.resultsPanel.classList.remove('hidden');
     els.resultsTitle.textContent = title;
     els.resultsMeta.textContent = metaText;
+    currentFunnel = funnel || null;
+    renderFunnelBar(currentFunnel);
     resultRows = Array.isArray(rows) ? rows : [];
     resultPeriod = period;
     resultPage = 1;
+    expandedFactorKeys = new Set();
     renderScreenerResultsPage();
+  }
+
+  function showSignalEventsError(errObj) {
+    if (!els.signalEventsError) return;
+    if (!errObj) {
+      els.signalEventsError.classList.add('hidden');
+      els.signalEventsError.innerHTML = '';
+      return;
+    }
+    const msg = errObj.message || String(errObj);
+    const qNote = errObj.quarantinedPath ? `隔离路径：${errObj.quarantinedPath}` : '';
+    const bNote = errObj.latestBackup ? `最近可用备份：${errObj.latestBackup}` : '';
+    const meta = [qNote, bNote].filter(Boolean).join(' · ');
+    els.signalEventsError.innerHTML = `
+      <div class="data-error-banner-body">
+        <div class="data-error-banner-title">信号事件日志异常（未静默吞错）</div>
+        <div class="data-error-banner-detail">${esc(msg)}</div>
+        ${meta ? `<div class="data-error-banner-meta mono">${esc(meta)}</div>` : ''}
+      </div>
+    `;
+    els.signalEventsError.classList.remove('hidden');
+  }
+
+  function fmtEventTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    try {
+      return d.toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
+    } catch {
+      return String(iso).slice(11, 19) || '—';
+    }
+  }
+
+  function renderSignalEvents(data) {
+    if (!els.signalEventsList) return;
+    const retention = Number(data?.retentionDays) || 90;
+    const total = Number(data?.total) || 0;
+    const resTotal = Number(data?.resonanceTotal) || 0;
+    const daySum = data?.dailySummary;
+    if (els.signalEventsMeta) {
+      const todayNote = daySum?.status === 'ok'
+        ? ` · 今日命中 ${daySum.hitCount} / 共振 ${daySum.resonanceCount}`
+        : '';
+      els.signalEventsMeta.textContent = `滚动保留 ${retention} 天 · 共 ${total} 条 · 共振 ${resTotal} 条${todayNote}`;
+    }
+
+    const events = Array.isArray(data?.events) ? data.events : [];
+    if (events.length === 0) {
+      els.signalEventsList.innerHTML = `<div class="empty-state">${signalEventsResonanceOnly ? '暂无多策略共振事件' : '暂无信号事件记录（运行选股后自动落盘，滚动保留 90 天）'}</div>`;
+      return;
+    }
+
+    let lastDate = '';
+    const html = [];
+    for (const ev of events) {
+      const evDate = ev.date || '';
+      if (evDate && evDate !== lastDate) {
+        lastDate = evDate;
+        html.push(`<div class="signal-event-date-hdr mono">${esc(evDate)}</div>`);
+      }
+      const hitCnt = Number(ev.hitCount) || 1;
+      const isRes = Boolean(ev.isResonance || hitCnt >= 2);
+      const resBadge = isRes
+        ? `<span class="resonance-badge ${hitCnt >= 3 ? 'high' : ''}" title="同日命中：${esc((ev.matchedScreeners || []).join(' + '))}">🔥 ${hitCnt}共振</span>`
+        : '';
+      const reasonsArr = Array.isArray(ev.reasons) ? ev.reasons : [];
+      const reasonsStr = reasonsArr.join('；');
+      html.push(`
+        <div class="signal-event-row ${isRes ? 'is-resonance' : ''} clickable-row" data-symbol="${esc(ev.symbol)}" data-name="${esc(ev.name || ev.symbol)}">
+          <div class="signal-event-main">
+            <span class="mono muted signal-event-time">${esc(fmtEventTime(ev.timestamp))}</span>
+            <span class="scr-tag accent">${esc(ev.screenerName || ev.screenerId || '—')}</span>
+            <strong class="signal-event-stock">${esc(ev.name || '—')}</strong>
+            <span class="mono muted">${esc(ev.code || '')}</span>
+            ${resBadge}
+            <span class="badge ${signalBadgeClass(ev.actionLevel)}">${esc(ev.action || '—')} (${formatSignedScore(ev.score)})</span>
+            <span class="badge badge-neutral mono">${esc(ev.source || 'no_data')}</span>
+          </div>
+          ${reasonsArr.length > 0 ? `<div class="signal-event-reasons muted" title="${esc(reasonsStr)}">依据：${esc(reasonsArr.join(' · '))}</div>` : ''}
+        </div>
+      `);
+    }
+    els.signalEventsList.innerHTML = html.join('');
+  }
+
+  async function loadSignalEvents() {
+    if (!els.signalEventsList) return;
+    const seq = ++signalEventsReqSeq;
+    try {
+      const url = `/api/signal-events?limit=100${signalEventsResonanceOnly ? '&resonanceOnly=1' : ''}`;
+      const res = await fetch(url, { headers: { 'Content-Type': 'application/json' } });
+      const data = await res.json().catch(() => null);
+      if (seq !== signalEventsReqSeq) return;
+      if (!res.ok) {
+        showSignalEventsError({
+          message: data?.error || `HTTP ${res.status}`,
+          quarantinedPath: data?.quarantinedPath || null,
+          latestBackup: data?.latestBackup || null
+        });
+        els.signalEventsList.innerHTML = '<div class="empty-state">信号事件日志加载失败，请查看上方错误提示</div>';
+        return;
+      }
+      showSignalEventsError(null);
+      renderSignalEvents(data);
+    } catch (err) {
+      if (seq !== signalEventsReqSeq) return;
+      showSignalEventsError({ message: err?.message || '网络请求失败' });
+      els.signalEventsList.innerHTML = '<div class="empty-state">信号事件日志加载失败</div>';
+    }
   }
 
   function openScreenerModal(scr = null) {
@@ -450,12 +752,20 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     try {
       const res = await api(`/api/screeners/${encodeURIComponent(id)}/run`, { method: 'POST', body: '{}' });
       const missingNote = res.missingCount > 0 ? ` · 缺失 ${res.missingCount} 只` : '';
+      const truncNote = res.funnel?.truncated > 0 ? ` · 截断 ${res.funnel.truncated} 只(80上限)` : '';
       renderScreenerResults(
         `选股结果：${res.screenerName}`,
-        `扫描 ${res.scannedCount} 只 · 命中 ${res.matchedCount} 只${missingNote} · 数据源 ${res.source}`,
+        `扫描 ${res.scannedCount} 只 · 命中 ${res.matchedCount} 只${missingNote}${truncNote} · 数据源 ${res.source}`,
         res.results,
-        res.period || scr.period || '101'
+        res.period || scr.period || '101',
+        res.funnel || null
       );
+      if (res.eventLogError) {
+        showSignalEventsError(res.eventLogError);
+        showToast('事件日志写入异常', res.eventLogError.message || '信号事件日志损坏或不可写', 'warn');
+      } else {
+        loadSignalEvents();
+      }
       showToast('选股完成', `「${res.screenerName}」命中 ${res.matchedCount} 只标的`, 'info');
     } catch (err) {
       showToast('选股失败', err.message, 'warn');
@@ -471,11 +781,15 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     const mergedMap = new Map();
     const resMap = new Map();
     let scannedTotal = 0;
+    const funnelList = [];
     const failedNames = [];
+    let lastEventLogErr = null;
     for (const scr of enabled) {
       try {
         const res = await api(`/api/screeners/${encodeURIComponent(scr.id)}/run`, { method: 'POST', body: '{}' });
         scannedTotal += res.scannedCount || 0;
+        if (res.funnel) funnelList.push(res.funnel);
+        if (res.eventLogError) lastEventLogErr = res.eventLogError;
         for (const r of (Array.isArray(res.results) ? res.results : [])) {
           if (!mergedMap.has(r.symbol)) {
             mergedMap.set(r.symbol, {
@@ -491,7 +805,10 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
               existing.matchedScreeners.push(scr.name);
               existing.hitCount = existing.matchedScreeners.length;
               existing.reasons.unshift(`[${scr.name}]`);
-              if ((Number(r.score) || -Infinity) > (Number(existing.score) || -Infinity)) existing.score = r.score;
+              if ((Number(r.score) || -Infinity) > (Number(existing.score) || -Infinity)) {
+                existing.score = r.score;
+                if (r.factorBreakdown) existing.factorBreakdown = r.factorBreakdown;
+              }
             }
           }
           resMap.set(r.symbol, mergedMap.get(r.symbol).matchedScreeners);
@@ -504,11 +821,19 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       (a, b) => (b.hitCount - a.hitCount) || ((Number(b.score) || -Infinity) - (Number(a.score) || -Infinity)) || ((Number(b.changePct) || -Infinity) - (Number(a.changePct) || -Infinity))
     );
     const resonanceCount = merged.filter(x => x.hitCount >= 2).length;
+    const aggFunnel = aggregateFunnels(funnelList, enabled.length);
     if (onResonanceChange) onResonanceChange(resMap);
     const title = `全部已启用选股器汇总 (${enabled.length} 个策略)`;
     const failNote = failedNames.length ? ` · 失败 ${failedNames.length} 个 (${failedNames.join('、')})` : '';
-    const metaText = `累计扫描 ${scannedTotal} 次 · 去重命中 ${merged.length} 只 · 多策略共振 ${resonanceCount} 只${failNote}`;
-    renderScreenerResults(title, metaText, merged);
+    const truncNote = aggFunnel?.truncated > 0 ? ` · 截断 ${aggFunnel.truncated} 次` : '';
+    const metaText = `累计扫描 ${scannedTotal} 次 · 去重命中 ${merged.length} 只 · 多策略共振 ${resonanceCount} 只${truncNote}${failNote}`;
+    renderScreenerResults(title, metaText, merged, '101', aggFunnel);
+    if (lastEventLogErr) {
+      showSignalEventsError(lastEventLogErr);
+      showToast('事件日志写入异常', lastEventLogErr.message || '信号事件日志损坏或不可写', 'warn');
+    } else {
+      loadSignalEvents();
+    }
     if (failedNames.length) {
       showToast('部分选股器运行失败', `失败策略：${failedNames.join('、')}`, 'warn');
     }
@@ -519,6 +844,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
           title,
           metaText,
           period: '101',
+          funnel: aggFunnel,
           results: merged,
           savedAt: new Date().toISOString()
         })
@@ -542,7 +868,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
         }
         onResonanceChange(resMap);
       }
-      renderScreenerResults(last.title, last.metaText, last.results, last.period || '101');
+      renderScreenerResults(last.title, last.metaText, last.results, last.period || '101', last.funnel || null);
     } catch {
       // ignore
     }
@@ -690,6 +1016,32 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       </div>
     ` : '';
 
+    const eventSum = report.signalEventSummary;
+    let eventSummaryHtml = '';
+    if (eventSum && typeof eventSum === 'object') {
+      if (eventSum.status === 'error') {
+        eventSummaryHtml = `
+          <div class="digest-event-summary is-error">
+            <span>🧾 当日信号事件日志异常：${esc(eventSum.error || '读取失败')}</span>
+          </div>
+        `;
+      } else if (eventSum.status === 'ok' && Number(eventSum.hitCount) > 0) {
+        const topChips = (Array.isArray(eventSum.topSymbols) ? eventSum.topSymbols : []).map(item => {
+          const isRes = Boolean(item.isResonance || (Number(item.hitCount) || 0) >= 2);
+          return `<span class="digest-event-chip digest-stock-row ${isRes ? 'is-resonance' : ''}" data-symbol="${esc(item.symbol)}" data-name="${esc(item.name || item.symbol)}" data-period="101">${isRes ? '🔥 ' : ''}<strong>${esc(item.name || item.code || '—')}</strong> <span class="mono">${formatSignedScore(item.score)}</span></span>`;
+        }).join('');
+        eventSummaryHtml = `
+          <div class="digest-event-summary">
+            <div class="digest-event-summary-head">
+              <span>🧾 当日信号事件摘要（滚动90天）</span>
+              <span class="mono">命中 <strong>${Number(eventSum.hitCount) || 0}</strong> · 去重 <strong>${Number(eventSum.uniqueSymbolCount) || 0}</strong> · 共振 <strong class="up-text">${Number(eventSum.resonanceCount) || 0}</strong></span>
+            </div>
+            ${topChips ? `<div class="digest-event-chips">${topChips}</div>` : ''}
+          </div>
+        `;
+      }
+    }
+
     els.viewer.innerHTML = `
       <div class="digest-section">
         <h4>一、主要指数表现</h4>
@@ -739,6 +1091,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       </div>
       <div class="digest-section">
         <h4>四、自定义选股器今日命中</h4>
+        ${eventSummaryHtml}
         ${resonanceStripHtml}
         ${allScreeners.length === 0 ? '<div class="muted" style="font-size:12px;">暂无纳入简报的选股器</div>' : `
           ${hitScreeners.length > 0 ? `<div class="digest-screener-grid">${scrHtml}</div>` : ''}
@@ -761,7 +1114,33 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       const msg = err?.message || '请求失败';
       const lastOkNote = lastReportsOkStr ? `（上次成功 ${lastReportsOkStr}）` : '';
       if (els.viewer && !currentReport) {
-        els.viewer.innerHTML = `<div class="empty-state">加载简报列表失败：${esc(msg)}${esc(lastOkNote)}</div>`;
+        const eventSum = report.signalEventSummary;
+    let eventSummaryHtml = '';
+    if (eventSum && typeof eventSum === 'object') {
+      if (eventSum.status === 'error') {
+        eventSummaryHtml = `
+          <div class="digest-event-summary is-error">
+            <span>🧾 当日信号事件日志异常：${esc(eventSum.error || '读取失败')}</span>
+          </div>
+        `;
+      } else if (eventSum.status === 'ok' && Number(eventSum.hitCount) > 0) {
+        const topChips = (Array.isArray(eventSum.topSymbols) ? eventSum.topSymbols : []).map(item => {
+          const isRes = Boolean(item.isResonance || (Number(item.hitCount) || 0) >= 2);
+          return `<span class="digest-event-chip digest-stock-row ${isRes ? 'is-resonance' : ''}" data-symbol="${esc(item.symbol)}" data-name="${esc(item.name || item.symbol)}" data-period="101">${isRes ? '🔥 ' : ''}<strong>${esc(item.name || item.code || '—')}</strong> <span class="mono">${formatSignedScore(item.score)}</span></span>`;
+        }).join('');
+        eventSummaryHtml = `
+          <div class="digest-event-summary">
+            <div class="digest-event-summary-head">
+              <span>🧾 当日信号事件摘要（滚动90天）</span>
+              <span class="mono">命中 <strong>${Number(eventSum.hitCount) || 0}</strong> · 去重 <strong>${Number(eventSum.uniqueSymbolCount) || 0}</strong> · 共振 <strong class="up-text">${Number(eventSum.resonanceCount) || 0}</strong></span>
+            </div>
+            ${topChips ? `<div class="digest-event-chips">${topChips}</div>` : ''}
+          </div>
+        `;
+      }
+    }
+
+    els.viewer.innerHTML = `<div class="empty-state">加载简报列表失败：${esc(msg)}${esc(lastOkNote)}</div>`;
       }
       showToast('加载简报列表失败', `${msg}${lastOkNote}`, 'warn');
     }
@@ -774,7 +1153,33 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     } catch (err) {
       const msg = err?.message || '请求失败';
       if (els.viewer && !currentReport) {
-        els.viewer.innerHTML = `<div class="empty-state">读取简报失败：${esc(msg)}</div>`;
+        const eventSum = report.signalEventSummary;
+    let eventSummaryHtml = '';
+    if (eventSum && typeof eventSum === 'object') {
+      if (eventSum.status === 'error') {
+        eventSummaryHtml = `
+          <div class="digest-event-summary is-error">
+            <span>🧾 当日信号事件日志异常：${esc(eventSum.error || '读取失败')}</span>
+          </div>
+        `;
+      } else if (eventSum.status === 'ok' && Number(eventSum.hitCount) > 0) {
+        const topChips = (Array.isArray(eventSum.topSymbols) ? eventSum.topSymbols : []).map(item => {
+          const isRes = Boolean(item.isResonance || (Number(item.hitCount) || 0) >= 2);
+          return `<span class="digest-event-chip digest-stock-row ${isRes ? 'is-resonance' : ''}" data-symbol="${esc(item.symbol)}" data-name="${esc(item.name || item.symbol)}" data-period="101">${isRes ? '🔥 ' : ''}<strong>${esc(item.name || item.code || '—')}</strong> <span class="mono">${formatSignedScore(item.score)}</span></span>`;
+        }).join('');
+        eventSummaryHtml = `
+          <div class="digest-event-summary">
+            <div class="digest-event-summary-head">
+              <span>🧾 当日信号事件摘要（滚动90天）</span>
+              <span class="mono">命中 <strong>${Number(eventSum.hitCount) || 0}</strong> · 去重 <strong>${Number(eventSum.uniqueSymbolCount) || 0}</strong> · 共振 <strong class="up-text">${Number(eventSum.resonanceCount) || 0}</strong></span>
+            </div>
+            ${topChips ? `<div class="digest-event-chips">${topChips}</div>` : ''}
+          </div>
+        `;
+      }
+    }
+
+    els.viewer.innerHTML = `<div class="empty-state">读取简报失败：${esc(msg)}</div>`;
       }
       showToast('读取简报失败', msg, 'warn');
     }
@@ -845,6 +1250,20 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   });
 
   els.resultsTbody?.addEventListener('click', e => {
+    const factorBtn = e.target.closest('.factor-toggle-btn');
+    if (factorBtn) {
+      e.stopPropagation();
+      const key = factorBtn.dataset.factorKey;
+      if (key) {
+        if (expandedFactorKeys.has(key)) expandedFactorKeys.delete(key);
+        else expandedFactorKeys.add(key);
+        renderScreenerResultsPage();
+      }
+      return;
+    }
+    if (e.target.closest('.factor-detail-row')) {
+      return;
+    }
     const addBtn = e.target.closest('.scr-add-watch');
     if (addBtn) {
       addToWatchlist(addBtn.dataset.symbol, addBtn.dataset.name);
@@ -1015,9 +1434,27 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     URL.revokeObjectURL(url);
   });
 
+  els.btnRefreshSignalEvents?.addEventListener('click', () => {
+    loadSignalEvents();
+  });
+
+  els.btnSignalEventsResonance?.addEventListener('click', () => {
+    signalEventsResonanceOnly = !signalEventsResonanceOnly;
+    els.btnSignalEventsResonance.classList.toggle('active', signalEventsResonanceOnly);
+    loadSignalEvents();
+  });
+
+  els.signalEventsList?.addEventListener('click', e => {
+    const row = e.target.closest('.signal-event-row[data-symbol]');
+    if (row && row.dataset.symbol) {
+      openKlineModal(row.dataset.symbol, row.dataset.name || row.dataset.symbol, '101');
+    }
+  });
+
   // Initial load
   loadScreeners();
   loadLastScreenerResult();
+  loadSignalEvents();
   loadDigestConfig();
   loadReportList(true);
 

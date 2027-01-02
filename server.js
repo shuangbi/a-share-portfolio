@@ -34,6 +34,10 @@ const {
   sanitizeScreener,
   runScreener
 } = require('./screenerEngine');
+const {
+  recordScreenerRunEvents,
+  querySignalEvents
+} = require('./signalEventLog');
 const { backtestScreener } = require('./backtestEngine');
 const {
   readDigestConfig,
@@ -1959,6 +1963,26 @@ async function fetchAllAShareMedian(mode = 'auto') {
     return sendJson(res, 200, { ok: true });
   }
 
+  // --- Signal Events Log API (90-day rolling retention, resonance pinned) ---
+  if (pathname === '/api/signal-events' && req.method === 'GET') {
+    try {
+      const dateParam = parsedUrl.searchParams.get('date') || '';
+      const daysParam = parsedUrl.searchParams.get('days');
+      const limitParam = parsedUrl.searchParams.get('limit');
+      const resonanceRaw = parsedUrl.searchParams.get('resonanceOnly') || '';
+      const resonanceOnly = resonanceRaw === '1' || resonanceRaw === 'true';
+      const data = querySignalEvents({
+        date: dateParam || undefined,
+        days: daysParam !== null && daysParam !== '' ? Number(daysParam) : undefined,
+        limit: limitParam !== null && limitParam !== '' ? Number(limitParam) : undefined,
+        resonanceOnly
+      });
+      return sendJson(res, 200, { ok: true, ...data });
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
+  }
+
   // --- Custom Screeners API ---
   if (pathname === '/api/screeners' && req.method === 'GET') {
     return sendJson(res, 200, { screeners: readScreeners() });
@@ -1991,14 +2015,34 @@ async function fetchAllAShareMedian(mode = 'auto') {
       recordTickAndGetMicrostructure,
       analyzeShortTermSignals
     });
+    let eventLog = null;
+    let eventLogError = null;
+    try {
+      eventLog = recordScreenerRunEvents(result);
+    } catch (err) {
+      console.error('[SignalEventLog] Failed to record screener events:', err?.message || err);
+      eventLogError = {
+        code: err?.code || 'SIGNAL_EVENT_LOG_ERROR',
+        message: err?.message || String(err),
+        dataCorrupt: Boolean(err?.dataCorrupt),
+        quarantinedPath: err?.quarantinedPath || null,
+        latestBackup: err?.latestBackup || null
+      };
+    }
+    const truncNote = result.funnel?.truncated > 0 ? ` · 截断 ${result.funnel.truncated} 只(80上限)` : '';
     writeLastScreenerResult({
       title: `选股结果：${result.screenerName}`,
-      metaText: `扫描 ${result.scannedCount} 只 · 命中 ${result.matchedCount} 只 · 数据源 ${result.source}`,
+      metaText: `扫描 ${result.scannedCount} 只 · 命中 ${result.matchedCount} 只${truncNote} · 数据源 ${result.source}`,
       period: result.period || scr.period || '101',
+      funnel: result.funnel || null,
       results: result.results,
       savedAt: result.runAt
     });
-    return sendJson(res, 200, result);
+    return sendJson(res, 200, {
+      ...result,
+      ...(eventLog ? { eventLog } : {}),
+      ...(eventLogError ? { eventLogError } : {})
+    });
   }
 
   const scrBacktestMatch = pathname.match(/^\/api\/screeners\/([^/]+)\/backtest$/);

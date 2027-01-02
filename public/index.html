@@ -341,6 +341,7 @@
               <span id="screener-results-title">选股结果</span>
               <span id="screener-results-meta" class="muted"></span>
             </div>
+            <div id="screener-funnel-bar" class="screener-funnel-bar hidden" aria-label="选股漏斗与剔除原因分布"></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
@@ -369,6 +370,22 @@
                 </select>
               </div>
               <div class="btn-row" id="screener-page-buttons"></div>
+            </div>
+          </div>
+          <div id="signal-events-panel" class="sub-panel-card" style="margin-top:16px;">
+            <div class="sub-section-title" style="margin-top:0;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+                <span>🧾 信号事件日志</span>
+                <span id="signal-events-meta" class="muted mono" style="font-size:11px;">滚动保留 90 天</span>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+                <button type="button" id="btn-signal-events-resonance" class="chip-btn">仅看共振</button>
+                <button type="button" id="btn-refresh-signal-events" class="btn btn-ghost btn-xs">↻ 刷新日志</button>
+              </div>
+            </div>
+            <div id="signal-events-error" class="data-error-banner hidden" role="alert"></div>
+            <div id="signal-events-list" class="signal-events-list">
+              <div class="empty-state">加载信号事件日志...</div>
             </div>
           </div>
         </div>
