@@ -4145,3 +4145,123 @@ body.scheme-intl .linkage-sentiment-pill.sentiment-cold {
   border-color: rgba(245, 158, 11, 0.45);
   background: rgba(245, 158, 11, 0.1);
 }
+
+/* Factor Historical Win-Rate Attribution (#39) */
+.factor-attribution-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.68);
+  font-size: 12px;
+}
+
+.factor-attribution-panel.hidden {
+  display: none;
+}
+
+.factor-attribution-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.factor-attr-counts-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.factor-attr-count-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(148, 163, 184, 0.09);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.factor-attr-table th,
+.factor-attr-table td {
+  vertical-align: top;
+}
+
+.factor-attr-factor-col {
+  min-width: 116px;
+  white-space: nowrap;
+}
+
+.factor-attr-factor-label {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.factor-attr-cell {
+  min-width: 175px;
+  padding: 7px 9px !important;
+}
+
+.factor-attr-cell.is-insufficient {
+  background: rgba(245, 158, 11, 0.04);
+}
+
+.factor-attr-metric-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.factor-attr-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.factor-attr-insufficient-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  white-space: nowrap;
+}
+
+.factor-attr-pending-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.32);
+  white-space: nowrap;
+}
+
+.factor-attr-disclaimer {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px dashed rgba(148, 163, 184, 0.32);
+  background: rgba(148, 163, 184, 0.05);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}

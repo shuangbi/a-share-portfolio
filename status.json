@@ -1,18 +1,39 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T17:04:00+08:00",
+  "updated_at": "2027-01-02T17:08:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成 P0-1：选股命中按申万行业聚合主线识别（待 Muse Review）",
-      "bubble": "已推送 gemini/analytics-screener-sector-crowding，通过 107 项单测与语法检查",
-      "progress_note": "完成 P0-1（分支 gemini/analytics-screener-sector-crowding）：1) sectorEngine.js 新增 getStockSectorMap/resolveStockSector（兼容 shenwan-mapping.json 对象数组与 shenwanCatalog.js 字符串数组）；2) screenerEngine.js 在 runScreener 结果行附带 sectorCode/sectorName/sectorGroup，新增并导出 buildSectorCrowding 返回 sectorSummary；3) server.js GET /api/screeners/last-result 兼容回填旧缓存行业字段；4) public/index.html + public/screenerDigest.js + public/styles.css 新增「申万行业主线聚合」交互筛选条与表格行业标签；5) 新增 tests/screenerSectorCrowding.test.js。已通过 npm run check (44 文件) 与 npm test (107/107)，待 Muse Review 合入后继续 P0-2。",
+      "status": "已完成 #39 因子历史胜率归因（未运行 shell，待劳拉验收）",
+      "bubble": "分支 gemini/analytics-factor-attribution 已就绪，未运行 shell，待劳拉验收",
+      "progress_note": "完成 #39（分支 gemini/analytics-factor-attribution，基线 88ea27b）：1) 新增 factorAttribution.js（5因子固定组序、同日同股跨策略去重并集、T+3/T+5/T+10 胜率/均收益/盈亏比/回撤、pending 不进分母、MIN_SAMPLE=10、sim/no_data/无因子/无入场日线/K线不可用排除计数、并发分批<=8）；2) server.js 新增 GET /api/signal-events/factor-attribution；3) public/index.html + public/screenerDigest.js + public/styles.css 在信号日志面板新增点击触发的归因表格与免责声明；4) 新增 tests/factorAttribution.test.js（mock K线）。未运行 shell/未 commit/push，待劳拉验收。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-factor-attribution",
+      "title": "【#39】因子历史胜率归因（T+3/T+5/T+10 胜率/盈亏比/回撤，未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "branch": "gemini/analytics-factor-attribution",
+      "changes": [
+        "factorAttribution.js（新增）：导出 FACTOR_ATTRIBUTION_HORIZONS=[3,5,10]、FACTOR_ATTRIBUTION_MIN_SAMPLE=10、FACTOR_ATTRIBUTION_DISCLAIMER、extractFactorTags、evaluateEventOutcome、aggregateFactorAttribution、buildFactorAttribution；按 FACTOR_GROUPS 固定 5 组顺序（volume_flow/trend_ma/momentum_rsi/pattern_position/other），只取 subtotal>0 的组标签，一事件多标签分别计入各因子；同 date+symbol 跨策略去重只计 1 样本并取标签并集；入场价=触发日日线收盘，T+h 收益=close[idx+h]/close[idx]-1，窗口未走完标 pending 不进分母；胜=收益>0，收益恰为0不算胜也不进平均亏损；payoffRatio=avgWinPct/|avgLossPct|（无胜或无负为 null）；单样本回撤=min(0, min(low[idx+1..idx+h]/entry-1))，因子层回报最差 maxDrawdownPct 与均值 avgMaxDrawdownPct；n<10 标 status='insufficient'，整体无成熟样本 status='insufficient'；排除 sim/no_data 事件、无 factorBreakdown 旧事件、无入场日线、K线 sim/no_data/失败并全部回报 counts；events 未传时经 readSignalEventLog+pruneOldEvents 读 90 天流水，按 symbol 去重并发分批<=8 调用 fetchKlineBars(symbol,'101',160)；兼容 bar.time 或 bar.date 前 10 字符。",
+        "server.js：引入 buildFactorAttribution，新增 GET /api/signal-events/factor-attribution，注入 fetchKlineBars，错误走 sendApiError，成功返回 {ok:true,...data}。",
+        "public/index.html + public/screenerDigest.js + public/styles.css：#signal-events-panel 内新增「📊 计算因子归因」按钮与 #factor-attribution-panel 结果区；点击才请求 API（计算中禁用按钮防重复、失败显式展示错误不静默）；渲染固定 5 行因子 × T+3/T+5/T+10 表格（胜率(胜/样本)、均收益、盈亏比 null 显示 —、最大回撤与均回撤、样本不足徽标、pending 计数）、排除计数条与免责文案；全部动态文本经 esc() 转义。",
+        "tests/factorAttribution.test.js（新增）：node:test + node:assert/strict + mock 日线，覆盖常量/免责文案、extractFactorTags 正值与固定序、time/date 前10字符兼容、回撤窗口与正值钳制0、pending 不进分母、胜/负/零口径与 payoffRatio null、MIN_SAMPLE=10 边界、同日同股去重标签并集、排除计数与单股失败隔离、并发分批<=8。",
+        "status.json：更新吉尔状态并登记 #39。"
+      ],
+      "not_changed": [
+        "未修改选股权重或评分逻辑（signalEngine.js 未改动）",
+        "未修改信号流水落盘格式（signalEventLog.js 未改动）",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守硬约束未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或浏览器实测），未 commit/push。待劳拉运行验收。"
+    },
     {
       "id": "analytics-screener-sector-crowding",
       "title": "P0-1：选股命中结果按申万行业聚合（主线识别与交互筛选）",

@@ -38,6 +38,7 @@ const {
   recordScreenerRunEvents,
   querySignalEvents
 } = require('./signalEventLog');
+const { buildFactorAttribution } = require('./factorAttribution');
 const { backtestScreener } = require('./backtestEngine');
 const {
   readDigestConfig,
@@ -1978,6 +1979,15 @@ async function fetchAllAShareMedian(mode = 'auto') {
         limit: limitParam !== null && limitParam !== '' ? Number(limitParam) : undefined,
         resonanceOnly
       });
+      return sendJson(res, 200, { ok: true, ...data });
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
+  }
+
+  if (pathname === '/api/signal-events/factor-attribution' && req.method === 'GET') {
+    try {
+      const data = await buildFactorAttribution({ fetchKlineBars });
       return sendJson(res, 200, { ok: true, ...data });
     } catch (err) {
       return sendApiError(res, err, 500);
