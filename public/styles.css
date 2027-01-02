@@ -400,6 +400,7 @@ body {
 .index-card > div:last-child,
 .index-card-top > div:last-child {
   flex: 0 0 auto;
+  min-width: 0;
 }
 
 .index-card.clickable {
@@ -439,7 +440,7 @@ body {
 .index-name { font-weight: 600; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .index-code { font-size: 10px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .index-price { font-size: 13px; font-weight: 700; text-align: right; white-space: nowrap; }
-.index-change { font-size: 10.5px; text-align: right; white-space: nowrap; }
+.index-change { font-size: 10.5px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
 
 /* KPI Grid */
 .kpi-grid {

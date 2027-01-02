@@ -1,18 +1,40 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T10:12:00+08:00",
+  "updated_at": "2027-01-02T10:35:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "网页 build 版本号已交付待审查（gemini/interface-build-version）",
+      "status": "数据源诊断与代理支持已交付待审查（gemini/monitoring-datasource-diagnostics）",
       "bubble": "等待审查",
-      "progress_note": "已完成 #31（分支 gemini/interface-build-version）：server.js 纯 fs 解析 .git/HEAD（支持目录/worktree gitfile+commondir/detached HEAD/refs/packed-refs）与 package.json version 降级，启动时冻结生成单一真相源 BUILD_INFO，并在 enforceApiAuth 之后新增 GET /api/version 返回 { build, commit, version, startedAt, node }；public/index.html 顶栏 .market-meta 新增低调 #app-build-version；public/styles.css 补充小字弱色 mono 样式与 .market-meta flex-wrap；public/app.js 启动时异步 fetchBuildVersion()（失败静默隐藏、不报错不阻塞、悬停 title 显示详情）。未运行任何 shell 命令、未 commit/push，待劳拉语法检查、接口实测和无头浏览器验收。",
+      "progress_note": "已完成数据源诊断 + 代理支持（分支 gemini/monitoring-datasource-diagnostics，基线 master e80071c）：新增 datasourceDiagnostics.js（共享注册表、错误分类脱敏、60s日志节流、20s冷却、代理环境变量脱敏与决策/ensureProxySupport）、dataSourceBridge.js（ping 记入注册表与 5000ms 超时、mergeDatasourceConfig 与 getDatasourceConfigIssues）、server.js（顶部 ensureProxySupport+reexec return、三源/中位数 5000ms+httpStatus+冷却+记录、/api/quotes 加 sourceErrors/sourceErrorSummary/marketMedianError、新增 /api/datasource/diagnostics、/api/datasource/status 附 diagnostics）、macroMonitor.js（超时 5000ms、Yahoo US10Y 抛错由 merged 记录、VIX 记录 yahoo、冷却跳过与 empty 判定、state 与 buildLinkageBrief 透传 sourceErrorSummary）、public/app.js 与 public/macroMonitor.js（No Data 卡/side pill/linkage bar 展示并 esc 转义错误摘要与 title tooltip）、tests/datasourceDiagnostics.test.js。未运行任何 shell 命令、未 commit/push，待劳拉语法检查、单测与无头浏览器 12 视图验收。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-datasource-diagnostics",
+      "title": "数据源诊断 + 代理支持（分支 gemini/monitoring-datasource-diagnostics，未运行 shell）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "monitoring",
+      "branch": "gemini/monitoring-datasource-diagnostics",
+      "changes": [
+        "datasourceDiagnostics.js（新增）：共享注册表（不依赖 server/macroMonitor/dataSourceBridge），含 SOURCE_LABELS、SOURCE_COOLDOWN_MS=20000、recordSourceSuccess/Failure、错误分类(timeout/http/dns/connect/tls/empty/blocked/unknown)与 token/凭据脱敏截断(<=200)、60s 同源同 kind console.warn 节流、冷却判断、getSourceDiagnostics、summarizeSourceErrors、getProxyEnvSummary(不暴露用户名密码)、decideProxyAction 纯函数、ensureProxySupport(支持 undici 或 Node24 NODE_USE_ENV_PROXY=1 reexec 转发信号与退出码)、getLastProxyStatus、resetSourceDiagnosticsForTests。",
+        "dataSourceBridge.js：新增并导出 mergeDatasourceConfig(非 plain object 回退默认、不写盘防竞态)、normalizeProviderOrder、getDatasourceConfigIssues(检测 allowlist 拦截不抛错不改写原值)；pingHttp/pingValidatedService 超时统一 5000ms 并将 ok/http/error/blocked 写入注册表。",
+        "server.js：顶部 CJS 执行 ensureProxySupport() 若 reexec 则 return；fetchFromTencent/Sina/Eastmoney 超时 3000->5000ms 且非 ok 抛带 httpStatus 的 Error；fetchLiveQuotesMultiSource 接入冷却跳过、成功/失败记录并返回 {map,source,sourceErrors,sourceErrorSummary}；fetchAllAShareMedian 两个 sina fetch 加 AbortSignal.timeout(5000)、httpStatus 抛错与 sina_median 记录；/api/quotes 响应增 sourceErrors/sourceErrorSummary/marketMedianError；新增 GET /api/datasource/diagnostics（仅内存状态不 ping 外网）；/api/datasource/status 增 diagnostics 字段。",
+        "macroMonitor.js：Tencent/Sina/Eastmoney/Yahoo 超时统一 5000ms 且非 ok 抛带 httpStatus 的 Error；fetchYahooUs10y 去 swallow catch 由 merged 层记录；fetchVixPanicIndex 独立记录 yahoo 成功/失败并先查冷却；fetchMacroQuotesMerged 逐源冷却跳过、empty 判定与 AkShare 失败记录，透传 sourceErrors/sourceErrorSummary 至 pollMacroQuotes/getMacroState/buildLinkageBrief（不改投票/三档语义）。",
+        "public/app.js 与 public/macroMonitor.js：保存 quotes/median/macro 错误摘要；renderIndices 与宏观 No Data 卡第二行显示截断摘要、title 显示全文（esc 转义，无摘要回退原文案）；side pill title 带摘要；renderLinkageSignalBar 数据不足时附 sourceErrorSummary pill。",
+        "tests/datasourceDiagnostics.test.js（新增）：node:test 覆盖三源全失败/冷却过期、一源恢复、代理脱敏与 decideProxyAction 全分支、配置自愈与 allowlist issue、日志节流、消息脱敏截断、macro 缺字段补齐。"
+      ],
+      "not_changed": [
+        "未新增第三方依赖（package.json 未改）",
+        "未改 last-good stale 不告警、no_data 不进 brief 投票、BTC briefings-only 等既有数据语义",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell 命令（未执行 node --check、node --test 或无头浏览器截图），未 commit/push。待劳拉执行验收。"
+    },
     {
       "id": "interface-build-version",
       "title": "【#31】网页 build 版本号显示（/api/version + 顶栏低调标签，未运行 shell）",

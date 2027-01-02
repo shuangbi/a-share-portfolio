@@ -132,14 +132,31 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
     const quoteSources = [...new Set(quotes.map(q => q.source).filter(s => s && s !== 'no_data'))];
     const noDataItems = quotes.filter(q => q.source === 'no_data' || !isFiniteNum(q.price));
     const simItems = quotes.filter(q => q.source === 'sim');
+    const macroErrSummary = typeof data.sourceErrorSummary === 'string' ? data.sourceErrorSummary.trim() : '';
+    const macroErrShort = (() => {
+      if (!macroErrSummary) return '';
+      const parts = macroErrSummary.split(' / ').map(p => p.trim()).filter(Boolean);
+      const hasMore = parts.length > 1;
+      const first = parts[0] || macroErrSummary;
+      const suffix = hasMore ? ' 等' : '';
+      const max = 34;
+      const budget = Math.max(1, max - suffix.length);
+      if (first.length > budget) {
+        return `${first.slice(0, Math.max(1, budget - 1))}…${suffix}`;
+      }
+      return `${first}${suffix}`;
+    })();
     const macroLevel = quotes.length === 0 || data.source === 'no_data' || data.source === 'sim'
       ? 'error'
       : ((noDataItems.length > 0 || simItems.length > 0) ? 'warn' : 'ok');
+    const macroDetail = noDataItems.length > 0
+      ? `${noDataItems.map(x => x.name || '—').join(',')} No Data${macroErrSummary ? `（${macroErrSummary}）` : ''}`
+      : '';
     window.__updateFeedHealth?.('macro', {
       label: '全球宏观/亚太',
       sources: quoteSources.length ? quoteSources : [data.source || 'no_data'],
       level: macroLevel,
-      detail: noDataItems.length > 0 ? `${noDataItems.map(x => x.name || '—').join(',')} No Data` : ''
+      detail: macroDetail
     });
     const incidents = Array.isArray(data.incidents) ? data.incidents : [];
     const activeIds = new Set((cfg.assets || quotes).map(a => a.id));
@@ -159,20 +176,23 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
     hasLoadedOnce = true;
 
     if (els.meta) {
-      els.meta.textContent = `数据源: ${data.source || '—'} · 最近更新: ${timeStr} · 监控 ${quotes.length} 项全球资产`;
+      const errSuffix = macroErrSummary && data.source === 'no_data' ? ` · 异常: ${macroErrSummary}` : '';
+      els.meta.textContent = `数据源: ${data.source || '—'} · 最近更新: ${timeStr} · 监控 ${quotes.length} 项全球资产${errSuffix}`;
     }
 
     if (els.quotesGrid) {
       els.quotesGrid.innerHTML = quotes.map(q => {
         if (q.source === 'no_data' || !isFiniteNum(q.price)) {
+          const cardTitleAttr = macroErrSummary ? ` title="数据源不可用：${esc(macroErrSummary)}"` : '';
+          const cardErrText = macroErrSummary ? macroErrShort : '数据源暂不可用';
           return `
-            <div class="macro-card">
+            <div class="macro-card"${cardTitleAttr}>
               <div class="macro-card-head">
                 <div><strong>${esc(q.name || '—')}</strong> <span class="scr-tag" style="margin-left:4px;">${esc(q.category || '—')}</span></div>
                 <span class="mono muted">No Data</span>
               </div>
               <div class="macro-price-row mono"><span class="macro-price muted">No Data</span></div>
-              <div class="muted macro-impact">数据源暂不可用</div>
+              <div class="muted macro-impact"${cardTitleAttr}>${esc(cardErrText)}</div>
             </div>
           `;
         }
@@ -234,8 +254,11 @@ export function initMacroMonitor({ showToast, notifyIncident }) {
       const shown = pinned.length > 0 ? pinned : quotes.slice(0, 6);
       els.sideTickers.innerHTML = shown.map(q => {
         if (q.source === 'no_data' || !isFiniteNum(q.price)) {
+          const pillTitle = macroErrSummary
+            ? `${q.name || '—'} · 数据源不可用：${macroErrSummary}`
+            : `${q.name || '—'} · 数据源不可用`;
           return `
-            <div class="side-macro-pill" title="${esc(q.name || '—')} · 数据源不可用">
+            <div class="side-macro-pill" title="${esc(pillTitle)}">
               <span>${esc(q.name || '—')}</span>
               <span class="mono muted">No Data</span>
             </div>

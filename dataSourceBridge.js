@@ -1,5 +1,10 @@
 const fs = require('fs');
 const path = require('path');
+const {
+  recordSourceSuccess,
+  recordSourceFailure,
+  createHttpError
+} = require('./datasourceDiagnostics');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'datasource.json');
@@ -139,6 +144,37 @@ function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
+function mergeDatasourceConfig(raw) {
+  const def = getDefaultConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  return {
+    ...def,
+    ...raw,
+    preferPythonServices: raw.preferPythonServices !== undefined
+      ? Boolean(raw.preferPythonServices)
+      : def.preferPythonServices,
+    quoteProviderOrder: normalizeProviderOrder(raw.quoteProviderOrder, RECOMMENDED_QUOTE_ORDER),
+    klineProviderOrder: normalizeProviderOrder(raw.klineProviderOrder, RECOMMENDED_KLINE_ORDER),
+    aktoolsUrl: raw.aktoolsUrl !== undefined ? String(raw.aktoolsUrl ?? '').trim() : def.aktoolsUrl,
+    tdxSectorUrl: raw.tdxSectorUrl !== undefined ? String(raw.tdxSectorUrl ?? '').trim() : def.tdxSectorUrl,
+    tushareToken: raw.tushareToken !== undefined ? String(raw.tushareToken ?? '').trim() : def.tushareToken
+  };
+}
+
+function getDatasourceConfigIssues(cfg) {
+  const target = cfg && typeof cfg === 'object' ? cfg : readDatasourceConfig();
+  const issues = [];
+  for (const field of ['aktoolsUrl', 'tdxSectorUrl']) {
+    const check = validateServiceUrl(target[field], field);
+    if (!check.ok) {
+      issues.push({ field, reason: check.reason });
+    }
+  }
+  return issues;
+}
+
 function readDatasourceConfig() {
   ensureDir();
   if (!fs.existsSync(CONFIG_FILE)) {
@@ -148,13 +184,7 @@ function readDatasourceConfig() {
   }
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    const def = getDefaultConfig();
-    return {
-      ...def,
-      ...raw,
-      quoteProviderOrder: normalizeProviderOrder(raw.quoteProviderOrder, RECOMMENDED_QUOTE_ORDER),
-      klineProviderOrder: normalizeProviderOrder(raw.klineProviderOrder, RECOMMENDED_KLINE_ORDER)
-    };
+    return mergeDatasourceConfig(raw);
   } catch {
     return getDefaultConfig();
   }
@@ -213,41 +243,64 @@ function sanitizeConfigForClient(cfg) {
   };
 }
 
-async function pingHttp(url, timeoutMs = 1800, headers = {}, options = {}) {
+async function pingHttp(url, timeoutMs = 5000, headers = {}, options = {}) {
   if (!url) return { ok: false, reason: '未配置' };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const started = Date.now();
+  const sourceName = options.sourceName || '';
   try {
     const fetchOpts = { signal: ctrl.signal, headers };
     if (options.redirect) fetchOpts.redirect = options.redirect;
     const res = await fetch(url, fetchOpts);
-    return { ok: res.ok, status: res.status, latencyMs: Date.now() - started };
+    const latencyMs = Date.now() - started;
+    if (res.ok) {
+      if (sourceName) recordSourceSuccess(sourceName, { latencyMs });
+      return { ok: true, status: res.status, latencyMs };
+    }
+    if (sourceName) {
+      recordSourceFailure(sourceName, createHttpError(sourceName, res.status), {
+        latencyMs,
+        httpStatus: res.status
+      });
+    }
+    return { ok: false, status: res.status, latencyMs, reason: `HTTP ${res.status}` };
   } catch (err) {
-    return { ok: false, reason: err.name === 'AbortError' ? '超时' : err.message };
+    const latencyMs = Date.now() - started;
+    if (sourceName) recordSourceFailure(sourceName, err, { latencyMs });
+    return {
+      ok: false,
+      latencyMs,
+      reason: (err?.name === 'AbortError' || err?.name === 'TimeoutError') ? '超时' : (err?.message || '连接失败')
+    };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function pingValidatedService(rawUrl, fieldName, suffix, timeoutMs = 1800, headers = {}) {
+async function pingValidatedService(rawUrl, fieldName, suffix, timeoutMs = 5000, headers = {}, sourceName = '') {
   const trimmed = String(rawUrl ?? '').trim();
   if (!trimmed) return { ok: false, reason: '未配置' };
   const check = validateServiceUrl(trimmed, fieldName);
   if (!check.ok) {
+    if (sourceName) {
+      const blockedErr = new Error(check.reason);
+      blockedErr.blocked = true;
+      recordSourceFailure(sourceName, blockedErr, { latencyMs: 0 });
+    }
     return { ok: false, blocked: true, reason: check.reason };
   }
-  return pingHttp(`${check.url}${suffix}`, timeoutMs, headers, { redirect: 'error' });
+  return pingHttp(`${check.url}${suffix}`, timeoutMs, headers, { redirect: 'error', sourceName });
 }
 
 async function checkDatasourceHealth() {
   const cfg = readDatasourceConfig();
   const [tencent, sina, eastmoney, tdx, aktools] = await Promise.all([
-    pingHttp('https://qt.gtimg.cn/q=sh000001', 2500, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' }),
-    pingHttp('https://hq.sinajs.cn/list=sh000001', 2500, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.sina.com.cn/' }),
-    pingHttp('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=1.000001&fields=f2', 2500, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://quote.eastmoney.com/' }),
-    pingValidatedService(cfg.tdxSectorUrl, 'tdxSectorUrl', '/api/sector_data', 1800, getTdxAuthHeaders()),
-    pingValidatedService(cfg.aktoolsUrl, 'aktoolsUrl', '/version', 1800)
+    pingHttp('https://qt.gtimg.cn/q=sh000001', 5000, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' }, { sourceName: 'tencent' }),
+    pingHttp('https://hq.sinajs.cn/list=sh000001', 5000, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.sina.com.cn/' }, { sourceName: 'sina' }),
+    pingHttp('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=1.000001&fields=f2', 5000, { 'User-Agent': 'Mozilla/5.0', Referer: 'https://quote.eastmoney.com/' }, { sourceName: 'eastmoney' }),
+    pingValidatedService(cfg.tdxSectorUrl, 'tdxSectorUrl', '/api/sector_data', 5000, getTdxAuthHeaders(), 'tdx'),
+    pingValidatedService(cfg.aktoolsUrl, 'aktoolsUrl', '/version', 5000, {}, 'aktools')
   ]);
 
   return {
@@ -301,6 +354,9 @@ async function queryTushare(apiName, params = {}, fields = '') {
 module.exports = {
   readDatasourceConfig,
   writeDatasourceConfig,
+  mergeDatasourceConfig,
+  normalizeProviderOrder,
+  getDatasourceConfigIssues,
   sanitizeConfigForClient,
   validateServiceUrl,
   getTdxAuthHeaders,

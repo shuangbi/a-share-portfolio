@@ -9,6 +9,16 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
+const {
+  getSourceLabel,
+  getSourceEntry,
+  recordSourceSuccess,
+  recordSourceFailure,
+  isSourceCoolingDown,
+  getCooldownRemainingMs,
+  summarizeSourceErrors,
+  createHttpError
+} = require('./datasourceDiagnostics');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const MACRO_CONFIG_FILE = path.join(DATA_DIR, 'macro-config.json');
@@ -312,6 +322,8 @@ let latestQuotes = [];
 let latestNews = [];
 let lastPollAt = null;
 let lastSource = 'init';
+let latestSourceErrors = [];
+let latestSourceErrorSummary = '';
 let pollTimer = null;
 let bootTimer = null;
 let inFlightPoll = null;
@@ -759,6 +771,12 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
     reasons.push(`缺失(已剔除)：${missingLabels.join('、')}`);
   }
 
+  const sourceErrorSummary = (state && typeof state === 'object' && typeof state.sourceErrorSummary === 'string' && state.sourceErrorSummary.trim())
+    ? state.sourceErrorSummary.trim()
+    : (assets.length < LINKAGE_MIN_VALID_ASSETS
+      ? summarizeSourceErrors(['tencent', 'sina', 'eastmoney', 'yahoo', 'akshare'])
+      : '');
+
   return {
     mode,
     sentiment,
@@ -766,6 +784,7 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
     assets,
     asOf: state && typeof state === 'object' && state.lastPollAt ? state.lastPollAt : null,
     staleCount,
+    sourceErrorSummary,
     disclaimer: LINKAGE_DISCLAIMER
   };
 }
@@ -1386,7 +1405,7 @@ async function fetchSinaMacroQuotes(assets) {
   if (mapped.length === 0) return [];
   const syms = [...new Set(mapped.map(x => x.meta.sym))].join(',');
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(`https://hq.sinajs.cn/list=${syms}`, {
       signal: controller.signal,
@@ -1395,7 +1414,7 @@ async function fetchSinaMacroQuotes(assets) {
         'Referer': 'https://finance.sina.com.cn'
       }
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError('Sina Macro', res.status);
     const text = new TextDecoder('gbk').decode(await res.arrayBuffer());
     return parseSinaMacroResponse(text, mapped.map(x => x.asset));
   } finally {
@@ -1427,13 +1446,13 @@ async function fetchTencentMacroQuotes(assets) {
   if (mapped.length === 0) return [];
   const syms = mapped.map(x => x.meta.sym).join(',');
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(`https://qt.gtimg.cn/q=${syms}`, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError('Tencent Macro', res.status);
     const text = new TextDecoder('gbk').decode(await res.arrayBuffer());
     const rawMap = new Map();
     for (const line of text.split('\n')) {
@@ -1525,13 +1544,13 @@ async function fetchEastmoneyMacroQuotes(assets) {
   const secids = assets.map(a => a.secid).join(',');
   const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f3,f4,f12,f13,f14,f15,f16,f17,f18&secids=${encodeURIComponent(secids)}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError('Eastmoney Macro', res.status);
     const json = await res.json();
     const diff = json?.data?.diff;
     if (!Array.isArray(diff) || diff.length === 0) throw new Error('Empty Eastmoney macro response');
@@ -1664,13 +1683,13 @@ async function fetchYahooUs10y(asset) {
   if (!asset) return null;
   const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=5d&interval=1d';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
-    if (!res.ok) return null;
+    if (!res.ok) throw createHttpError('Yahoo US10Y', res.status);
     const json = await res.json();
     const result = json?.chart?.result?.[0];
     const meta = result?.meta;
@@ -1706,33 +1725,38 @@ async function fetchYahooUs10y(asset) {
       prevClose,
       source: 'yahoo'
     };
-  } catch {
-    return null;
   } finally {
     clearTimeout(timeout);
   }
 }
 
 async function fetchVixPanicIndex() {
+  if (isSourceCoolingDown('yahoo')) return null;
   const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?range=5d&interval=1d';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  const started = Date.now();
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
-    if (!res.ok) return null;
+    if (!res.ok) throw createHttpError('Yahoo VIX', res.status);
     const json = await res.json();
     const result = json?.chart?.result?.[0];
     const meta = result?.meta;
     const price = Number(meta?.regularMarketPrice);
-    if (!Number.isFinite(price) || price <= 0) return null;
+    if (!Number.isFinite(price) || price <= 0) {
+      const emptyErr = new Error('Yahoo VIX 空响应');
+      emptyErr.kind = 'empty';
+      throw emptyErr;
+    }
     const closes = result?.indicators?.quote?.[0]?.close?.filter(v => Number.isFinite(v)) || [];
     const rawPrevClose = closes.length >= 2 ? Number(closes[closes.length - 2]) : Number(meta?.chartPreviousClose);
     const prevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
     const changePct = prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : null;
     const panicLevel = price >= 30 ? '高度恐慌' : price >= 20 ? '警惕升温' : price >= 15 ? '正常波动' : '极度平静';
+    recordSourceSuccess('yahoo', { latencyMs: Date.now() - started });
     return {
       id: 'VIX',
       secid: 'yahoo.^VIX',
@@ -1750,7 +1774,11 @@ async function fetchVixPanicIndex() {
       source: 'yahoo',
       panicLevel
     };
-  } catch {
+  } catch (err) {
+    recordSourceFailure('yahoo', err, {
+      latencyMs: Date.now() - started,
+      httpStatus: err?.httpStatus
+    });
     return null;
   } finally {
     clearTimeout(timeout);
@@ -1987,100 +2015,217 @@ print(json.dumps(out))
 
 async function fetchMacroQuotesMerged(assets) {
   const quoteById = new Map();
+  const sourceErrors = [];
+  const attemptedSources = [];
+
+  const pushCoolingSkip = name => {
+    const now = Date.now();
+    const entry = getSourceEntry(name, now);
+    const lastErr = entry?.lastError;
+    sourceErrors.push({
+      name,
+      label: getSourceLabel(name),
+      kind: lastErr?.kind || 'unknown',
+      message: lastErr?.message || '冷却中已跳过',
+      httpStatus: lastErr?.httpStatus ?? null,
+      at: lastErr?.at || null,
+      coolingDown: true,
+      cooldownRemainingMs: getCooldownRemainingMs(name, now)
+    });
+  };
+
+  const pushRecordedFailure = (name, err, started) => {
+    const recorded = recordSourceFailure(name, err, {
+      latencyMs: Date.now() - started,
+      httpStatus: err?.httpStatus
+    });
+    sourceErrors.push({
+      name,
+      label: getSourceLabel(name),
+      kind: recorded?.kind || 'unknown',
+      message: recorded?.message || '',
+      httpStatus: recorded?.httpStatus ?? null,
+      at: recorded?.at || new Date().toISOString(),
+      coolingDown: isSourceCoolingDown(name),
+      cooldownRemainingMs: getCooldownRemainingMs(name)
+    });
+  };
 
   // 1. Primary: Tencent for mapped symbols
-  try {
-    const tencentQuotes = await fetchTencentMacroQuotes(assets);
-    for (const q of tencentQuotes) {
-      if (q && isValidPositivePrice(q.price)) {
-        quoteById.set(q.id, q);
+  const tencentMapped = assets.filter(a => TENCENT_MACRO_MAP[a.id]);
+  if (tencentMapped.length > 0) {
+    attemptedSources.push('tencent');
+    if (isSourceCoolingDown('tencent')) {
+      pushCoolingSkip('tencent');
+    } else {
+      const started = Date.now();
+      try {
+        const tencentQuotes = await fetchTencentMacroQuotes(assets);
+        let added = 0;
+        for (const q of tencentQuotes) {
+          if (q && isValidPositivePrice(q.price)) {
+            quoteById.set(q.id, q);
+            added += 1;
+          }
+        }
+        if (added > 0) {
+          recordSourceSuccess('tencent', { latencyMs: Date.now() - started });
+        } else {
+          const emptyErr = new Error('腾讯宏观返回 0 条有效报价');
+          emptyErr.kind = 'empty';
+          throw emptyErr;
+        }
+      } catch (err) {
+        pushRecordedFailure('tencent', err, started);
       }
     }
-  } catch {
-    // Non-fatal: fall through to Sina for missing assets
   }
 
   // 2. Fallback: Sina for mapped assets missing from Tencent
   const missingAfterTencent = assets.filter(a => !quoteById.has(a.id));
-  if (missingAfterTencent.length > 0) {
-    try {
-      const sinaQuotes = await fetchSinaMacroQuotes(missingAfterTencent);
-      for (const q of sinaQuotes) {
-        if (q && isValidPositivePrice(q.price)) {
-          quoteById.set(q.id, q);
+  const sinaMapped = missingAfterTencent.filter(a => SINA_MACRO_MAP[a.id]);
+  if (sinaMapped.length > 0) {
+    attemptedSources.push('sina');
+    if (isSourceCoolingDown('sina')) {
+      pushCoolingSkip('sina');
+    } else {
+      const started = Date.now();
+      try {
+        const sinaQuotes = await fetchSinaMacroQuotes(missingAfterTencent);
+        let added = 0;
+        for (const q of sinaQuotes) {
+          if (q && isValidPositivePrice(q.price)) {
+            quoteById.set(q.id, q);
+            added += 1;
+          }
         }
+        if (added > 0) {
+          recordSourceSuccess('sina', { latencyMs: Date.now() - started });
+        } else {
+          const emptyErr = new Error('新浪宏观返回 0 条有效报价');
+          emptyErr.kind = 'empty';
+          throw emptyErr;
+        }
+      } catch (err) {
+        pushRecordedFailure('sina', err, started);
       }
-    } catch {
-      // Non-fatal: fall through to Yahoo / Eastmoney / AkShare
     }
   }
 
   // 3. Fallback: Yahoo chart API (^TNX) for US10Y
   const us10yAsset = assets.find(a => a.id === 'US10Y' && !quoteById.has(a.id));
   if (us10yAsset) {
-    try {
-      const us10yQuote = await fetchYahooUs10y(us10yAsset);
-      if (us10yQuote && isValidPositivePrice(us10yQuote.price)) {
-        quoteById.set(us10yQuote.id, us10yQuote);
+    attemptedSources.push('yahoo');
+    if (isSourceCoolingDown('yahoo')) {
+      pushCoolingSkip('yahoo');
+    } else {
+      const started = Date.now();
+      try {
+        const us10yQuote = await fetchYahooUs10y(us10yAsset);
+        if (us10yQuote && isValidPositivePrice(us10yQuote.price)) {
+          quoteById.set(us10yQuote.id, us10yQuote);
+          recordSourceSuccess('yahoo', { latencyMs: Date.now() - started });
+        } else {
+          const emptyErr = new Error('Yahoo US10Y 返回 0 条有效报价');
+          emptyErr.kind = 'empty';
+          throw emptyErr;
+        }
+      } catch (err) {
+        pushRecordedFailure('yahoo', err, started);
       }
-    } catch {
-      // Non-fatal: fall through to Eastmoney / AkShare
     }
   }
 
   // 4. Fallback: Eastmoney for any assets missing after Tencent/Sina/Yahoo
   const missingAfterYahoo = assets.filter(a => !quoteById.has(a.id));
   if (missingAfterYahoo.length > 0) {
-    try {
-      const emQuotes = await fetchEastmoneyMacroQuotes(missingAfterYahoo);
-      for (const q of emQuotes) {
-        if (q && isValidPositivePrice(q.price)) {
-          quoteById.set(q.id, q);
+    attemptedSources.push('eastmoney');
+    if (isSourceCoolingDown('eastmoney')) {
+      pushCoolingSkip('eastmoney');
+    } else {
+      const started = Date.now();
+      try {
+        const emQuotes = await fetchEastmoneyMacroQuotes(missingAfterYahoo);
+        let added = 0;
+        for (const q of emQuotes) {
+          if (q && isValidPositivePrice(q.price)) {
+            quoteById.set(q.id, q);
+            added += 1;
+          }
         }
+        if (added > 0) {
+          recordSourceSuccess('eastmoney', { latencyMs: Date.now() - started });
+        } else {
+          const emptyErr = new Error('东财宏观返回 0 条有效报价');
+          emptyErr.kind = 'empty';
+          throw emptyErr;
+        }
+      } catch (err) {
+        pushRecordedFailure('eastmoney', err, started);
       }
-    } catch {
-      // Non-fatal: fall through to AkShare for remaining missing assets
     }
   }
 
   // 5. Fallback: AkShare global spot for any still-missing assets
   const missingAfterEm = assets.filter(a => !quoteById.has(a.id));
   if (missingAfterEm.length > 0) {
-    const akMap = await fetchAkshareGlobalSpot().catch(() => null);
-    if (akMap && typeof akMap === 'object') {
-      for (const asset of missingAfterEm) {
-        const secidCode = String(asset.secid || '').split('.').slice(1).join('.');
-        const live = akMap[asset.id] || (secidCode ? akMap[secidCode] : null);
-        if (live && isValidPositivePrice(Number(live.price))) {
-          const price = Number(live.price);
-          const hasChangePct = live.changePct !== null && live.changePct !== undefined && live.changePct !== '';
-          const rawChangePct = hasChangePct ? Number(live.changePct) : NaN;
-          const change = Number(live.change);
-          const high = Number(live.high);
-          const low = Number(live.low);
-          const open = Number(live.open);
-          const rawPrevClose = Number(live.prevClose);
-          const validPrevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
-          const changePct = Number.isFinite(rawChangePct)
-            ? rawChangePct
-            : (validPrevClose !== null ? Number((((price - validPrevClose) / validPrevClose) * 100).toFixed(2)) : null);
-          quoteById.set(asset.id, {
-            id: asset.id,
-            secid: asset.secid,
-            name: asset.name,
-            category: asset.category,
-            unit: asset.unit,
-            pinned: asset.pinned !== false,
-            price,
-            changePct,
-            change: Number.isFinite(change) ? change : 0,
-            high: isValidPositivePrice(high) ? high : price,
-            low: isValidPositivePrice(low) ? low : price,
-            open: isValidPositivePrice(open) ? open : price,
-            prevClose: validPrevClose,
-            source: 'akshare_em'
-          });
+    attemptedSources.push('akshare');
+    if (isSourceCoolingDown('akshare')) {
+      pushCoolingSkip('akshare');
+    } else {
+      const started = Date.now();
+      try {
+        const akMap = await fetchAkshareGlobalSpot();
+        if (!akMap || typeof akMap !== 'object') {
+          const emptyErr = new Error('AkShare 未返回可用数据');
+          emptyErr.kind = 'empty';
+          throw emptyErr;
         }
+        let added = 0;
+        for (const asset of missingAfterEm) {
+          const secidCode = String(asset.secid || '').split('.').slice(1).join('.');
+          const live = akMap[asset.id] || (secidCode ? akMap[secidCode] : null);
+          if (live && isValidPositivePrice(Number(live.price))) {
+            const price = Number(live.price);
+            const hasChangePct = live.changePct !== null && live.changePct !== undefined && live.changePct !== '';
+            const rawChangePct = hasChangePct ? Number(live.changePct) : NaN;
+            const change = Number(live.change);
+            const high = Number(live.high);
+            const low = Number(live.low);
+            const open = Number(live.open);
+            const rawPrevClose = Number(live.prevClose);
+            const validPrevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
+            const changePct = Number.isFinite(rawChangePct)
+              ? rawChangePct
+              : (validPrevClose !== null ? Number((((price - validPrevClose) / validPrevClose) * 100).toFixed(2)) : null);
+            quoteById.set(asset.id, {
+              id: asset.id,
+              secid: asset.secid,
+              name: asset.name,
+              category: asset.category,
+              unit: asset.unit,
+              pinned: asset.pinned !== false,
+              price,
+              changePct,
+              change: Number.isFinite(change) ? change : 0,
+              high: isValidPositivePrice(high) ? high : price,
+              low: isValidPositivePrice(low) ? low : price,
+              open: isValidPositivePrice(open) ? open : price,
+              prevClose: validPrevClose,
+              source: 'akshare_em'
+            });
+            added += 1;
+          }
+        }
+        if (added > 0) {
+          recordSourceSuccess('akshare', { latencyMs: Date.now() - started });
+        } else if (Object.keys(akMap).length === 0) {
+          const emptyErr = new Error('AkShare 返回空映射');
+          emptyErr.kind = 'empty';
+          throw emptyErr;
+        }
+      } catch (err) {
+        pushRecordedFailure('akshare', err, started);
       }
     }
   }
@@ -2088,7 +2233,8 @@ async function fetchMacroQuotesMerged(assets) {
   const quotes = assets.map(asset => quoteById.get(asset.id) || makeNoDataMacroQuote(asset));
   const liveSources = [...new Set(quotes.map(q => q.source).filter(s => s && s !== 'no_data'))];
   const rawSource = liveSources.length === 0 ? 'no_data' : liveSources.join('+');
-  return { quotes, ...resolveMacroSourcePayload(rawSource) };
+  const sourceErrorSummary = summarizeSourceErrors(attemptedSources);
+  return { quotes, ...resolveMacroSourcePayload(rawSource), sourceErrors, sourceErrorSummary };
 }
 
 async function pollMacroQuotes({ getDigestConfig } = {}) {
@@ -2096,7 +2242,12 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
   inFlightPoll = (async () => {
     const config = readMacroConfig();
     const assets = config.assets || DEFAULT_MACRO_ASSETS;
-    const { quotes: fetchedQuotes, sourceRaw } = await fetchMacroQuotesMerged(assets);
+    const {
+      quotes: fetchedQuotes,
+      sourceRaw,
+      sourceErrors,
+      sourceErrorSummary
+    } = await fetchMacroQuotesMerged(assets);
     const quotes = [...fetchedQuotes];
 
     const now = Date.now();
@@ -2411,6 +2562,8 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
     latestQuotes = enrichedQuotes;
     lastPollAt = nowIso;
     lastSource = sourceRaw;
+    latestSourceErrors = Array.isArray(sourceErrors) ? sourceErrors : [];
+    latestSourceErrorSummary = sourceErrorSummary || '';
 
     return {
       config,
@@ -2420,6 +2573,8 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       incidents: readMacroIncidents(),
       newIncidents,
       lastPollAt,
+      sourceErrors: latestSourceErrors,
+      sourceErrorSummary: latestSourceErrorSummary,
       ...resolveMacroSourcePayload(lastSource)
     };
   })().finally(() => {
@@ -2436,6 +2591,8 @@ function getMacroState() {
     news: latestNews,
     incidents: readMacroIncidents(),
     lastPollAt,
+    sourceErrors: latestSourceErrors,
+    sourceErrorSummary: latestSourceErrorSummary,
     ...resolveMacroSourcePayload(lastSource)
   };
 }
