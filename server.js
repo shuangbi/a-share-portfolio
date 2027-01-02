@@ -54,6 +54,10 @@ const {
   buildLinkageBrief,
   startMacroScheduler
 } = require('./macroMonitor');
+const {
+  queryMacroDailyHistory,
+  startMacroDailyHistoryScheduler
+} = require('./macroDailyHistory');
 const { getEtfIndexVolumeMonitor, getFuturesIntraday } = require('./etfMonitor');
 const { getMarketSession } = require('./tradingCalendar');
 const { getAihotState, pollAihotHotspots, startAihotScheduler } = require('./aihotMonitor');
@@ -2490,6 +2494,18 @@ async function fetchAllAShareMedian(mode = 'auto') {
     return sendJson(res, 200, state);
   }
 
+  if (pathname === '/api/macro/daily-history' && req.method === 'GET') {
+    try {
+      const result = queryMacroDailyHistory({
+        asset: parsedUrl.searchParams.get('asset'),
+        days: parsedUrl.searchParams.get('days')
+      });
+      return sendJson(res, result.statusCode, result.body);
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
+  }
+
   if (pathname === '/api/macro/linkage-brief' && req.method === 'GET') {
     let state = getMacroState();
     const pollIntervalSec = Number(state?.config?.pollIntervalSec) || 30;
@@ -2628,5 +2644,6 @@ server.listen(PORT, HOST, () => {
     analyzeShortTermSignals
   });
   startMacroScheduler({ getDigestConfig: readDigestConfig });
+  startMacroDailyHistoryScheduler();
   startAihotScheduler();
 });
