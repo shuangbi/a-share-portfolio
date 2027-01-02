@@ -91,6 +91,7 @@ const {
 } = require('./dataSourceBridge');
 const {
   loadShenwanSectors,
+  resolveStockSector,
   fetchSectorHeatmap,
   fetchSectorIntraday,
   fetchSectorStocks
@@ -2075,7 +2076,17 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
 
   if (pathname === '/api/screeners/last-result' && req.method === 'GET') {
-    return sendJson(res, 200, { lastResult: readLastScreenerResult() });
+    const lastResult = readLastScreenerResult();
+    if (lastResult && Array.isArray(lastResult.results)) {
+      lastResult.results = lastResult.results.map(r => {
+        if (!r || r.sectorName) return r;
+        const sec = resolveStockSector(r.symbol);
+        return sec
+          ? { ...r, sectorCode: sec.sectorCode, sectorName: sec.sectorName, sectorGroup: sec.parentGroup }
+          : r;
+      });
+    }
+    return sendJson(res, 200, { lastResult });
   }
 
   if (pathname === '/api/screeners/last-result' && req.method === 'PUT') {
