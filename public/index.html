@@ -908,6 +908,23 @@
           </div>
           <div id="macro-incidents-list" class="macro-incidents-list"></div>
 
+          <section id="lead-lag-exposure-panel" class="sub-panel-card" style="margin-top:16px;" aria-label="领先滞后与暴露复盘">
+            <div class="sub-section-title" style="margin-top:0;padding-left:0;padding-right:0;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+                <span>📐 领先滞后与暴露复盘</span>
+                <span id="lead-lag-status-badge" class="badge badge-neutral">待计算</span>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap;">
+                <span id="lead-lag-meta" class="muted mono" style="font-size:11px;">点击按钮后才拉取日线计算（不阻塞页面加载）</span>
+                <button type="button" id="btn-calc-lead-lag-exposure" class="btn btn-primary btn-xs">计算复盘</button>
+              </div>
+            </div>
+            <div id="lead-lag-exposure-error" class="data-error-banner hidden" role="alert"></div>
+            <div id="lead-lag-exposure-body">
+              <div class="empty-state">点击上方「计算复盘」生成隔夜 14 资产领先滞后描述统计、持仓板块暴露与异动复盘日志（纯描述性统计，不预测、不推荐、不算相关系数）。</div>
+            </div>
+          </section>
+
           <div class="sub-section-title" style="margin-top:16px;">
             <span>📰 7×24 突发财经快讯（含宏观/政策关键词预警）</span>
           </div>

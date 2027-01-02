@@ -42,6 +42,27 @@
       "verification_note": "严格遵守硬约束未运行任何 shell/terminal 命令（未执行 node --check、npm test 或无头浏览器截图），未 commit/push。待劳拉运行验收。"
     },
     {
+      "id": "analytics-lead-lag-exposure",
+      "title": "【#48】【批C-2】领先滞后描述统计+持仓板块暴露+异动复盘日志（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "alice",
+      "workstream": "analytics",
+      "branch": "alice/analytics-lead-lag-exposure",
+      "changes": [
+        "leadLagExposure.js（新增）：导出 LEAD_LAG_ASSETS(14资产，隔夜11+亚太3，排除CN00Y/BTC)、EXCLUDED_ASSETS、DIRECTION_THRESHOLDS(US10Y 5bp / VIX 3% / 默认0.5%)、MIN_SAMPLE=20、SMALL_BUCKET=5、DISCLAIMER 及纯函数 alignOvernightToNextTradingDay（严格次一A股交易日、15天上限、长假supersededByHoliday保留最晚日期、sim/no_data/stale/intraday/invalidDate/missingMove排除计数、US10Y强制close-prevClose计算bp不反推）、buildTargetSeries（openGapPct/closePct，sim/no_data/<10返回null）、summarizeLeadLag（条件均值、同号同向率且closePct=0算不同向、flat不算同向率、大波动vs平稳|开盘跳空|、pendingTarget单列、n<20样本不足、count<5标smallBucket、方向不翻转）、selectSectorConstituents/buildSectorTargetSeries（每板块代表股去重排序截取上限8、等权均值、当日<3只排除）、computeExposureSummary（复用portfolioRiskEngine输出派生HHI/Top1/Top3与已分类Top3板块）、summarizeIncidentReview（readMacroIncidents只读派生，triggeredAt转Asia/Shanghai日→次一A股交易日，hit/miss/pending/unknown，按规则/方向/印证分组，最近20条）、buildLeadLagExposure（全依赖注入，日线并发分批<=6）。",
+        "server.js：从 macroMonitor 补导 readMacroIncidents、引入 buildLeadLagExposure，在 /api/macro/daily-history 后新增 GET /api/macro/lead-lag-exposure（复用 readPortfolio/fetchLiveQuotesMultiSource/loadShenwanSectors/readMacroIncidents/fetchKlineBars，sim 传空 Map 走成本回退标注，错误走 sendApiError）。",
+        "public/index.html + public/leadLagExposure.js + public/app.js：全球异动 tab 异动事件流后新增 #lead-lag-exposure-panel（「计算复盘」按钮按需触发不阻塞加载，计算中禁用防重复）；三块渲染（板块暴露权重条+HHI/Top1/Top3、领先滞后固定序14资产表+上证/Top3板块切换、异动复盘汇总+分组+最近20条）；全部动态文本走 esc()，样本不足/†/pending/排除计数/排除资产/方向脚注/代表股说明/幸存者偏差/免责文案齐全。",
+        "tests/leadLagExposure.test.js（新增）：node:test + node:assert/strict 全 mock 零网络，覆盖导出常量、周末与长假 supersededByHoliday（含乱序）、US10Y bp 与 VIX/默认阈值边界、buildTargetSeries 与 sim/no_data/<10、summarizeLeadLag 手算与 pending/MIN_SAMPLE/smallBucket、板块截取8与等权/<3排除、暴露 HHI/Top1/Top3 与未分类不入 top3Sectors、复盘时区换日与 hit/miss/pending/unknown/分组/20条上限、buildLeadLagExposure 全链路与并发<=6。",
+        "status.json：仅新增本单 #48 条目，未改动他人任务或 agent 状态。"
+      ],
+      "not_changed": [
+        "未碰任何 correlation 相关文件，未计算相关系数（与吉尔 #47 并行隔离）",
+        "未改动宏日线历史落盘、告警触发/冷却、风险面板、选股与信号、styles.css",
+        "未运行任何 shell/terminal 命令、未 commit/push/建分支"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或无头浏览器截图），未 commit/push/建分支。待劳拉 review、跑单测、无头浏览器(label lead-lag) 12 视图核验，再推分支开 PR 合并。"
+    },
+    {
       "id": "general-patrol-sync-color",
       "title": "【#46】【并行小单】巡查同步修复+数据源颜色语义（未运行 shell）",
       "status": "reviewing",

@@ -54,6 +54,7 @@ const {
   addMacroAsset,
   removeMacroAsset,
   toggleMacroAssetPin,
+  readMacroIncidents,
   clearMacroIncidents,
   pollMacroQuotes,
   getMacroState,
@@ -67,6 +68,7 @@ const {
 const {
   queryMacroCorrelation
 } = require('./correlationMatrix');
+const { buildLeadLagExposure } = require('./leadLagExposure');
 const { getEtfIndexVolumeMonitor, getFuturesIntraday } = require('./etfMonitor');
 const { getMarketSession } = require('./tradingCalendar');
 const { getAihotState, pollAihotHotspots, startAihotScheduler } = require('./aihotMonitor');
@@ -2672,6 +2674,32 @@ async function fetchAllAShareMedian(mode = 'auto') {
         window: parsedUrl.searchParams.get('window')
       });
       return sendJson(res, result.statusCode, result.body);
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
+  }
+
+  if (pathname === '/api/macro/lead-lag-exposure' && req.method === 'GET') {
+    try {
+      const portfolio = readPortfolio();
+      const holdingSyms = [...new Set(
+        (portfolio.holdings || []).map(h => normalizeSymbol(h?.symbol)).filter(Boolean)
+      )];
+      const live = holdingSyms.length > 0
+        ? await fetchLiveQuotesMultiSource(holdingSyms)
+        : { map: new Map(), source: 'empty' };
+      const quotesMap = live?.source === 'sim' ? new Map() : (live?.map || new Map());
+      const result = await buildLeadLagExposure({
+        portfolio,
+        quotes: quotesMap,
+        sectors: loadShenwanSectors(),
+        incidents: readMacroIncidents(),
+        fetchKlineBars
+      });
+      return sendJson(res, 200, {
+        ...result,
+        quoteSource: live?.source || 'empty'
+      });
     } catch (err) {
       return sendApiError(res, err, 500);
     }

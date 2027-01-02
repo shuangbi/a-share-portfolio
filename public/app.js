@@ -4,6 +4,7 @@ import { initStrategiesView } from './strategiesView.js';
 import { initT0Trainer } from './t0Trainer.js';
 import { initMacroMonitor } from './macroMonitor.js';
 import { initCorrelationMatrix } from './correlationMatrix.js';
+import { initLeadLagExposure } from './leadLagExposure.js';
 import { initEtfVolumeMonitor } from './etfMonitor.js';
 import { initLimitUpView } from './limitUpView.js';
 import { initPortfolioRisk } from './portfolioRisk.js';
@@ -5267,6 +5268,10 @@ async function init() {
   }));
 
   safeRunModule('16资产相关矩阵', () => initCorrelationMatrix({
+    showToast: (title, msg, isErr) => showToast(title, msg, isErr)
+  }));
+
+  safeRunModule('领先滞后与暴露复盘', () => initLeadLagExposure({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr)
   }));
 
