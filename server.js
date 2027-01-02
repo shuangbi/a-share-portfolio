@@ -123,6 +123,11 @@ const { fetchLimitUpLadder } = require('./limitUpEngine');
 const { buildRegimeThermometer } = require('./regimeEngine');
 const { buildIntradayMicro } = require('./intradayMicroEngine');
 const {
+  createMatrixCache,
+  buildMultiTimeframeMatrix
+} = require('./multiTimeframeEngine');
+const multiTimeframeCache = createMatrixCache({ ttlMs: 120000, maxEntries: 50 });
+const {
   readStrategyConfig,
   writeStrategyConfig,
   resetStrategyConfig,
@@ -2525,6 +2530,21 @@ async function fetchAllAShareMedian(mode = 'auto') {
       });
     } catch (err) {
       return sendJson(res, 200, { symbol: sym, sectorCode: sec.code, sectorName: sec.name, peers: [], error: err.message });
+    }
+  }
+
+  if (pathname === '/api/stock/multi-timeframe' && req.method === 'GET') {
+    const sym = normalizeSymbol(parsedUrl.searchParams.get('symbol') || '');
+    if (!sym) return sendJson(res, 400, { error: 'Invalid symbol' });
+    try {
+      const payload = await buildMultiTimeframeMatrix({
+        symbol: sym,
+        fetchBars: fetchKlineBars,
+        cache: multiTimeframeCache
+      });
+      return sendJson(res, 200, payload);
+    } catch (err) {
+      return sendApiError(res, err, 500);
     }
   }
 
