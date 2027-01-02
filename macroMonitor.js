@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const MACRO_CONFIG_FILE = path.join(DATA_DIR, 'macro-config.json');
@@ -36,6 +37,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: '美股',
     unit: '点',
     pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '利好A股科技/算力/半导体/AI应用情绪',
     impactDown: '压制A股高估值科技成长与算力板块'
   },
@@ -46,6 +50,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: '美股',
     unit: '点',
     pinned: false,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '全球风险偏好回升，利好权益资产',
     impactDown: '海外避险升温，留意北向与外资情绪波动'
   },
@@ -56,6 +63,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: 'A50',
     unit: '点',
     pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '直接提振A股开盘/盘中情绪与权重蓝筹',
     impactDown: '预示A股权重板块或面临短期抛压'
   },
@@ -66,6 +76,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: '港股',
     unit: '点',
     pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '港股科技走强，联动催化A股互联网/软件/电子',
     impactDown: '港股科技回落，注意A股TMT板块联动承压'
   },
@@ -76,6 +89,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: '能源',
     unit: '美元/桶',
     pinned: true,
+    dailyPctThreshold: 3,
+    spikePctThreshold: 1.5,
+    alertEnabled: true,
     impactUp: '利好油气开采/油服/煤炭，利空航空与下游炼化',
     impactDown: '利好航空/航运/物流/下游化工，利空油气资源'
   },
@@ -86,6 +102,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: '能源',
     unit: '美元/桶',
     pinned: false,
+    dailyPctThreshold: 3,
+    spikePctThreshold: 1.5,
+    alertEnabled: true,
     impactUp: '输入性通胀预期抬升，利好上游资源品',
     impactDown: '原材料成本回落，利好交运与中下游制造业'
   },
@@ -96,6 +115,9 @@ const DEFAULT_MACRO_ASSETS = [
     category: '贵金属',
     unit: '美元/盎司',
     pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '避险或降息预期升温，直接利好黄金/贵金属板块',
     impactDown: '避险情绪退潮或美元走强，黄金股短线承压'
   },
@@ -106,10 +128,96 @@ const DEFAULT_MACRO_ASSETS = [
     category: '汇率',
     unit: 'CNH',
     pinned: true,
+    dailyPctThreshold: 0.3,
+    spikePctThreshold: 0.15,
+    alertEnabled: true,
     impactUp: '人民币走弱(汇率上行)，外资敏感型权重股承压，利好出口链',
     impactDown: '人民币走强(汇率下行)，利好北向资金回流与核心资产'
+  },
+  // --- 联动第一批新增 6 资产 ---
+  // 注意：以下 6 个东财 secid 均为候选值（云端东财 502 不可达，未实测）；
+  // 若东财/其他实盘源拿不到数据，统一显式返回 source: 'no_data'，绝不硬凑或模拟数据。
+  // 真实 secid 需本地 Mac git pull 后实盘核对。
+  {
+    id: 'DXY',
+    secid: '100.UDI', // 候选 secid，云端东财不可达未实测
+    name: '美元指数',
+    category: '汇率',
+    unit: '点',
+    pinned: true,
+    dailyPctThreshold: 0.5,
+    spikePctThreshold: 0.25,
+    alertEnabled: true,
+    impactUp: '美元走强压制非美权益与大宗商品，留意北向/黄金/有色承压',
+    impactDown: '美元走弱利好人民币汇率、贵金属/有色与外资回流A股'
+  },
+  {
+    id: 'US10Y',
+    secid: '171.US10Y', // 候选 secid，云端东财不可达未实测；价格即收益率(%)，按 bp 触发
+    name: '美债10Y收益率',
+    category: '利率',
+    unit: '%',
+    pinned: true,
+    dailyBpThreshold: 8,
+    alertEnabled: true,
+    impactUp: '美债收益率上行抬升无风险利率，压制A股高估值科技成长与港股',
+    impactDown: '美债收益率下行缓释估值压力，利好科技成长/医药/贵金属'
+  },
+  {
+    id: 'NQ',
+    secid: '103.NQ00Y', // 候选 secid，云端东财不可达未实测
+    name: '纳指期货',
+    category: '美股',
+    unit: '点',
+    pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
+    impactUp: '纳指期货走强提振隔夜/盘前科技风险偏好，利好A股算力与AI',
+    impactDown: '纳指期货走弱警示美股科技承压，留意A股科技开盘情绪波动'
+  },
+  {
+    id: 'HSI',
+    secid: '100.HSI', // 候选 secid，云端东财不可达未实测
+    name: '恒生指数',
+    category: '港股',
+    unit: '点',
+    pinned: false,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
+    impactUp: '港股大盘走强，联动提振A股金融/消费与核心资产情绪',
+    impactDown: '港股大盘走弱，留意A股权重蓝筹与外资偏好承压'
+  },
+  {
+    id: 'HG',
+    secid: '101.HG00Y', // 候选 secid，云端东财不可达未实测
+    name: 'COMEX铜',
+    category: '工业金属',
+    unit: '美元/磅',
+    pinned: false,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
+    impactUp: '全球复苏或供给偏紧预期升温，利好A股铜业与有色金属板块',
+    impactDown: '工业需求担忧升温，A股铜与顺周期有色板块短线承压'
+  },
+  {
+    id: 'BTC',
+    secid: '150.BTCUSD', // 候选 secid，云端东财不可达未实测；仅进简报/state，不产生告警
+    name: '比特币',
+    category: '加密',
+    unit: '美元',
+    pinned: false,
+    dailyPctThreshold: 5,
+    spikePctThreshold: 2.5,
+    alertEnabled: false,
+    impactUp: '全球流动性与高风险偏好升温（仅参考，不触发告警）',
+    impactDown: '高波动风险资产回落，留意情绪面外溢（仅参考，不触发告警）'
   }
 ];
+
+const LINKAGE_BATCH1_IDS = ['DXY', 'US10Y', 'NQ', 'HSI', 'HG', 'BTC'];
 
 const PRESET_MACRO_ASSETS = [
   {
@@ -119,6 +227,9 @@ const PRESET_MACRO_ASSETS = [
     category: '亚太',
     unit: '点',
     pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '亚太半导体/存储链情绪走强，留意A股半导体联动',
     impactDown: '亚太科技承压，留意消费电子与芯片情绪波动'
   },
@@ -129,6 +240,9 @@ const PRESET_MACRO_ASSETS = [
     category: '亚太',
     unit: '点',
     pinned: true,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '亚太市场风险偏好回升',
     impactDown: '亚太市场避险或套息交易波动'
   },
@@ -139,6 +253,9 @@ const PRESET_MACRO_ASSETS = [
     category: '欧洲',
     unit: '点',
     pinned: false,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '欧洲工业与制造景气情绪偏暖',
     impactDown: '欧洲风险偏好回落'
   },
@@ -149,6 +266,9 @@ const PRESET_MACRO_ASSETS = [
     category: '欧洲',
     unit: '点',
     pinned: false,
+    dailyPctThreshold: 1.5,
+    spikePctThreshold: 0.8,
+    alertEnabled: true,
     impactUp: '欧洲蓝筹与资源板块偏强',
     impactDown: '欧洲市场承压'
   }
@@ -246,37 +366,334 @@ function saveDailyCrossState() {
 
 loadDailyCrossState();
 
+function sanitizePositiveNumber(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function findKnownAssetDefaults(id, secid) {
+  return (
+    DEFAULT_MACRO_ASSETS.find(p => p.id === id || (secid && p.secid === secid)) ||
+    PRESET_MACRO_ASSETS.find(p => p.id === id || (secid && p.secid === secid)) ||
+    null
+  );
+}
+
+/**
+ * Pure helper: resolve per-asset alert thresholds with fallback to global config.
+ * US10Y uses bp mode (dailyBpThreshold, price is yield %, 0.08pp = 8bp).
+ */
+function resolveThresholds(asset, config = DEFAULT_MACRO_CONFIG) {
+  const cfg = config && typeof config === 'object' ? config : DEFAULT_MACRO_CONFIG;
+  const fallbackDaily = sanitizePositiveNumber(cfg.dailyPctThreshold) ?? DEFAULT_MACRO_CONFIG.dailyPctThreshold;
+  const fallbackSpike = sanitizePositiveNumber(cfg.spikePctThreshold) ?? DEFAULT_MACRO_CONFIG.spikePctThreshold;
+
+  const assetDailyBp = sanitizePositiveNumber(asset?.dailyBpThreshold);
+  const assetDailyPct = sanitizePositiveNumber(asset?.dailyPctThreshold);
+  const assetSpikePct = sanitizePositiveNumber(asset?.spikePctThreshold);
+
+  if (assetDailyBp !== null) {
+    return {
+      mode: 'bp',
+      dailyBpThreshold: assetDailyBp,
+      dailyPctThreshold: null,
+      spikePctThreshold: assetSpikePct
+    };
+  }
+
+  return {
+    mode: 'pct',
+    dailyBpThreshold: null,
+    dailyPctThreshold: assetDailyPct ?? fallbackDaily,
+    spikePctThreshold: assetSpikePct ?? fallbackSpike
+  };
+}
+
+/**
+ * Pure helper: whether an asset is allowed to generate incidents / webhooks.
+ * Only explicit alertEnabled === false disables alerting (BTC default).
+ */
+function isAlertEnabled(asset) {
+  if (!asset || typeof asset !== 'object') return true;
+  return asset.alertEnabled !== false;
+}
+
+/**
+ * Pure helper: classify Beijing time + A-share exchange trading calendar into
+ * global linkage session labels (隔夜/盘前/盘中/午间/盘后/休市) and a session note.
+ * Reuses tradingCalendar.getMarketSession and refines pre/closed into 隔夜/盘前/盘后.
+ */
+function getSessionInfo(date = new Date(), overrides) {
+  const dt = date instanceof Date ? date : new Date(date);
+  const market = getMarketSession(dt, overrides);
+  const parts = getBeijingParts(dt);
+  const { phase, isTradingDay: tradingDay, holidayName } = market;
+
+  if (!tradingDay || phase === 'holiday' || phase === 'weekend') {
+    const reason = holidayName || '周末';
+    return {
+      sessionLabel: '休市',
+      sessionNote: `A股休市（${reason}），影响将在下一交易日开盘集中反映`,
+      phase,
+      isTradingDay: false,
+      holidayName: holidayName || null
+    };
+  }
+
+  if (phase === 'pre') {
+    // 交易日 00:00~08:29 为隔夜（欧美盘波动），08:30~09:29 为盘前（含集合竞价窗口）
+    if (parts.mins < 8 * 60 + 30) {
+      return {
+        sessionLabel: '隔夜',
+        sessionNote: 'A股尚未开盘（隔夜时段），留意对早盘集合竞价与高开/低开的影响',
+        phase,
+        isTradingDay: true,
+        holidayName: null
+      };
+    }
+    return {
+      sessionLabel: '盘前',
+      sessionNote: 'A股盘前时段（含集合竞价窗口），留意对开盘定价的即时传导',
+      phase,
+      isTradingDay: true,
+      holidayName: null
+    };
+  }
+
+  if (phase === 'morning' || phase === 'afternoon') {
+    return {
+      sessionLabel: '盘中',
+      sessionNote: 'A股交易时段，关注盘中资金情绪与相关板块即时联动',
+      phase,
+      isTradingDay: true,
+      holidayName: null
+    };
+  }
+
+  if (phase === 'lunch') {
+    return {
+      sessionLabel: '午间',
+      sessionNote: 'A股午间休市，影响或于13:00午后开盘体现',
+      phase,
+      isTradingDay: true,
+      holidayName: null
+    };
+  }
+
+  // phase === 'closed' (>= 15:00): 15:00~20:59 为盘后，21:00~23:59 进入隔夜/欧美盘联动时段
+  if (parts.mins >= 21 * 60) {
+    return {
+      sessionLabel: '隔夜',
+      sessionNote: 'A股已收盘（隔夜/欧美盘时段），留意对次日开盘情绪的影响',
+      phase,
+      isTradingDay: true,
+      holidayName: null
+    };
+  }
+  return {
+    sessionLabel: '盘后',
+    sessionNote: 'A股已收盘（盘后时段），影响预计延续至下一交易日',
+    phase,
+    isTradingDay: true,
+    holidayName: null
+  };
+}
+
+function getSessionLabel(date = new Date(), overrides) {
+  return getSessionInfo(date, overrides).sessionLabel;
+}
+
+/**
+ * Pure helper: evaluate spike_15m and daily_move triggers for a quote & asset.
+ * - Rejects no_data / non-positive prices (never false-alerts).
+ * - Respects alertEnabled === false (returns empty triggers).
+ * - Uses bp math (toFixed(2) to eliminate IEEE-754 drift) when thresholds.mode === 'bp'.
+ */
+function evaluateMacroQuoteTriggers(quote, asset, config = DEFAULT_MACRO_CONFIG, options = {}) {
+  const alertEnabled = isAlertEnabled(asset);
+  const thresholds = resolveThresholds(asset, config);
+  const empty = {
+    alertEnabled,
+    thresholds,
+    mode: thresholds.mode,
+    dailyBp: null,
+    changePct: null,
+    crossedDir: null,
+    dailyCrossCandidate: null,
+    triggers: []
+  };
+
+  if (!quote || typeof quote !== 'object' || quote.source === 'no_data' || !isValidPositivePrice(quote.price)) {
+    return empty;
+  }
+
+  const changePct = Number.isFinite(quote.changePct) ? Number(quote.changePct) : null;
+  let dailyBp = null;
+  if (thresholds.mode === 'bp') {
+    if (isValidPositivePrice(quote.prevClose)) {
+      dailyBp = Number(((quote.price - quote.prevClose) * 100).toFixed(2));
+    } else if (Number.isFinite(quote.change)) {
+      dailyBp = Number((Number(quote.change) * 100).toFixed(2));
+    }
+  }
+
+  if (!alertEnabled) {
+    return {
+      ...empty,
+      dailyBp,
+      changePct
+    };
+  }
+
+  const triggers = [];
+  const hasSpikeRef = Boolean(options.hasSpikeRef);
+  const spike15mPct = Number.isFinite(options.spike15mPct) ? Number(options.spike15mPct) : null;
+
+  if (
+    hasSpikeRef &&
+    thresholds.spikePctThreshold !== null &&
+    spike15mPct !== null &&
+    Math.abs(spike15mPct) >= thresholds.spikePctThreshold
+  ) {
+    triggers.push({
+      ruleType: 'spike_15m',
+      direction: spike15mPct >= 0 ? 'up' : 'down',
+      headline: `15分钟快速${spike15mPct >= 0 ? '拉升' : '下挫'} ${spike15mPct >= 0 ? '+' : ''}${spike15mPct}% (阈值 ±${thresholds.spikePctThreshold}%)`
+    });
+  }
+
+  let crossedDir = null;
+  let dailyCrossCandidate = null;
+  if (thresholds.mode === 'bp') {
+    if (dailyBp !== null && Math.abs(dailyBp) >= thresholds.dailyBpThreshold) {
+      crossedDir = dailyBp >= 0 ? 'up' : 'down';
+      const headline = `日内收益率变动 ${dailyBp >= 0 ? '+' : ''}${dailyBp}bp (阈值 ±${thresholds.dailyBpThreshold}bp)`;
+      dailyCrossCandidate = { crossedDir, headline };
+      triggers.push({
+        ruleType: 'daily_move',
+        direction: crossedDir,
+        headline
+      });
+    }
+  } else if (changePct !== null && Math.abs(changePct) >= thresholds.dailyPctThreshold) {
+    crossedDir = changePct >= 0 ? 'up' : 'down';
+    const headline = `日内涨跌幅达 ${changePct >= 0 ? '+' : ''}${changePct}% (阈值 ±${thresholds.dailyPctThreshold}%)`;
+    dailyCrossCandidate = { crossedDir, headline };
+    triggers.push({
+      ruleType: 'daily_move',
+      direction: crossedDir,
+      headline
+    });
+  }
+
+  return {
+    alertEnabled: true,
+    thresholds,
+    mode: thresholds.mode,
+    dailyBp,
+    changePct,
+    crossedDir,
+    dailyCrossCandidate,
+    triggers
+  };
+}
+
 function sanitizeMacroAsset(a) {
   const secid = String(a?.secid || '').trim();
   if (!secid || !secid.includes('.')) return null;
   const codePart = secid.split('.').slice(1).join('.') || secid;
   const id = String(a?.id || codePart).trim().toUpperCase().slice(0, 20);
-  return {
+  const defaults = findKnownAssetDefaults(id, secid);
+  const out = {
     id,
     secid,
-    name: String(a?.name || id).trim().slice(0, 40),
-    category: String(a?.category || '全球').trim().slice(0, 16),
-    unit: String(a?.unit || '点').trim().slice(0, 16),
-    pinned: a?.pinned !== undefined ? Boolean(a.pinned) : true,
-    impactUp: String(a?.impactUp || `${a?.name || id} 走强`).trim().slice(0, 120),
-    impactDown: String(a?.impactDown || `${a?.name || id} 走弱`).trim().slice(0, 120)
+    name: String(a?.name || defaults?.name || id).trim().slice(0, 40),
+    category: String(a?.category || defaults?.category || '全球').trim().slice(0, 16),
+    unit: String(a?.unit || defaults?.unit || '点').trim().slice(0, 16),
+    pinned: a?.pinned !== undefined
+      ? Boolean(a.pinned)
+      : (defaults?.pinned !== undefined ? defaults.pinned : true),
+    impactUp: String(a?.impactUp || defaults?.impactUp || `${a?.name || id} 走强`).trim().slice(0, 120),
+    impactDown: String(a?.impactDown || defaults?.impactDown || `${a?.name || id} 走弱`).trim().slice(0, 120),
+    alertEnabled: a?.alertEnabled !== undefined
+      ? Boolean(a.alertEnabled)
+      : (defaults?.alertEnabled !== undefined ? defaults.alertEnabled : true)
+  };
+
+  const dailyBp = sanitizePositiveNumber(a?.dailyBpThreshold ?? defaults?.dailyBpThreshold);
+  if (dailyBp !== null) {
+    out.dailyBpThreshold = dailyBp;
+  } else {
+    const dailyPct = sanitizePositiveNumber(a?.dailyPctThreshold ?? defaults?.dailyPctThreshold);
+    const spikePct = sanitizePositiveNumber(a?.spikePctThreshold ?? defaults?.spikePctThreshold);
+    if (dailyPct !== null) out.dailyPctThreshold = dailyPct;
+    if (spikePct !== null) out.spikePctThreshold = spikePct;
+  }
+
+  return out;
+}
+
+/**
+ * Pure helper: merge a legacy parsed macro config with defaults.
+ * - Backfills per-asset threshold/alertEnabled defaults without overwriting explicit user values.
+ * - Preserves existing asset order and never resurrects old deleted assets.
+ * - Appends missing Linkage Batch 1 assets once when linkageBatch1Seeded is not yet true.
+ */
+function mergeMacroConfigWithDefaults(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ...DEFAULT_MACRO_CONFIG,
+      linkageBatch1Seeded: true,
+      assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
+    };
+  }
+  const hasUserAssets = Array.isArray(parsed.assets) && parsed.assets.length > 0;
+  const existingAssets = hasUserAssets
+    ? parsed.assets.map(sanitizeMacroAsset).filter(Boolean)
+    : DEFAULT_MACRO_ASSETS.map(a => ({ ...a }));
+
+  const seeded = Boolean(parsed.linkageBatch1Seeded);
+  let assets = existingAssets;
+  if (!seeded && hasUserAssets) {
+    const existingIds = new Set(existingAssets.map(a => a.id));
+    const existingSecids = new Set(existingAssets.map(a => a.secid));
+    const additions = DEFAULT_MACRO_ASSETS
+      .filter(a => LINKAGE_BATCH1_IDS.includes(a.id) && !existingIds.has(a.id) && !existingSecids.has(a.secid))
+      .map(a => ({ ...a }));
+    if (additions.length > 0) {
+      assets = [...existingAssets, ...additions];
+    }
+  }
+
+  return {
+    ...DEFAULT_MACRO_CONFIG,
+    ...parsed,
+    linkageBatch1Seeded: seeded,
+    assets
   };
 }
 
 function readMacroConfig() {
   ensureDataDir();
   if (!fs.existsSync(MACRO_CONFIG_FILE)) {
-    fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(DEFAULT_MACRO_CONFIG, null, 2), 'utf8');
-    return { ...DEFAULT_MACRO_CONFIG, assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a })) };
+    const fresh = {
+      ...DEFAULT_MACRO_CONFIG,
+      linkageBatch1Seeded: true,
+      assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
+    };
+    fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(fresh, null, 2), 'utf8');
+    return fresh;
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(MACRO_CONFIG_FILE, 'utf8'));
-    const assets = Array.isArray(parsed.assets) && parsed.assets.length > 0
-      ? parsed.assets.map(sanitizeMacroAsset).filter(Boolean)
-      : DEFAULT_MACRO_ASSETS.map(a => ({ ...a }));
-    return { ...DEFAULT_MACRO_CONFIG, ...parsed, assets };
+    return mergeMacroConfigWithDefaults(parsed);
   } catch {
-    return { ...DEFAULT_MACRO_CONFIG, assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a })) };
+    return {
+      ...DEFAULT_MACRO_CONFIG,
+      linkageBatch1Seeded: true,
+      assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
+    };
   }
 }
 
@@ -293,6 +710,7 @@ function writeMacroConfig(input) {
     spikePctThreshold: Math.max(0.2, Math.min(10, Number(input.spikePctThreshold) || prev.spikePctThreshold)),
     cooldownMin: Math.max(1, Math.min(240, Number(input.cooldownMin) || prev.cooldownMin)),
     webhookEnabled: input.webhookEnabled !== undefined ? Boolean(input.webhookEnabled) : prev.webhookEnabled,
+    linkageBatch1Seeded: true,
     assets: assets.length > 0 ? assets : prev.assets
   };
   fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
@@ -974,6 +1392,7 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     const nowLocal = new Date(now).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
+    const nowSession = getSessionInfo(now);
     const cooldownMs = config.cooldownMin * 60 * 1000;
     const newIncidents = [];
     const existingIncidents = readMacroIncidents();
@@ -994,6 +1413,7 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
           const isFresh = item.ts && (now - item.ts) <= 30 * 60 * 1000;
           const incId = `news-${item.id}`;
           if (!firstBatch && item.urgent && isFresh && !existingIds.has(incId)) {
+            const newsSession = getSessionInfo(item.ts || now);
             newIncidents.push({
               id: incId,
               assetId: 'NEWS',
@@ -1007,6 +1427,8 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
               direction: 'up',
               headline: item.text.slice(0, 140),
               impactHint: `来源：${item.sourceLabel || '快讯'} · 关键词：${item.keywords.join('、')}`,
+              sessionLabel: newsSession.sessionLabel,
+              sessionNote: newsSession.sessionNote,
               triggeredAt: nowIso,
               triggeredAtLocal: item.time || nowLocal
             });
@@ -1022,12 +1444,15 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       const prevHist = (historyMap.get(q.id) || []).filter(
         p => p && p.ts >= cutoff30m && isValidPositivePrice(p.price)
       );
+      const assetMeta = assets.find(a => a.id === q.id);
+      const alertEnabled = isAlertEnabled(assetMeta);
 
       // B05: Never record invalid/null prices or evaluate spike/daily triggers on no_data
       if (!isValidPositivePrice(q.price)) {
         historyMap.set(q.id, prevHist);
         return {
           ...q,
+          alertEnabled,
           spike15mPct: 0,
           impactHint: ''
         };
@@ -1046,46 +1471,61 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       prevHist.push({ ts: now, price: q.price });
       historyMap.set(q.id, prevHist);
 
-      const assetMeta = assets.find(a => a.id === q.id);
+      const evalResult = evaluateMacroQuoteTriggers(q, assetMeta, config, {
+        spike15mPct,
+        hasSpikeRef: Boolean(refPoint)
+      });
+      const changePct = evalResult.changePct;
       const triggers = [];
-      if (refPoint && Math.abs(spike15mPct) >= config.spikePctThreshold) {
-        triggers.push({
-          ruleType: 'spike_15m',
-          direction: spike15mPct >= 0 ? 'up' : 'down',
-          headline: `15分钟快速${spike15mPct >= 0 ? '拉升' : '下挫'} ${spike15mPct >= 0 ? '+' : ''}${spike15mPct}%`
-        });
-      }
-
-      // I29: Edge/crossing trigger for daily_move; missing prevClose never resets session state,
-      // and activeDir is committed only after cooldown passes so suppressed crossings retry later.
-      const changePct = Number.isFinite(q.changePct) ? q.changePct : null;
       let pendingDailyCross = null;
-      if (changePct !== null) {
-        const prevState = dailyCrossStateMap.get(q.id);
-        const hasValidPrevClose = isValidPositivePrice(q.prevClose);
-        const hasPrevValidClose = Boolean(prevState && isValidPositivePrice(prevState.prevClose));
-        const sameSession = !prevState ||
-          !hasValidPrevClose ||
-          !hasPrevValidClose ||
-          Math.abs(prevState.prevClose - q.prevClose) <= 1e-6;
-        const prevActiveDir = sameSession && prevState ? prevState.activeDir : null;
-        const storedPrevClose = hasValidPrevClose
-          ? q.prevClose
-          : (hasPrevValidClose ? prevState.prevClose : null);
-        const crossedDir = Math.abs(changePct) >= config.dailyPctThreshold
-          ? (changePct >= 0 ? 'up' : 'down')
-          : null;
 
-        if (crossedDir !== null) {
-          if (prevActiveDir !== crossedDir) {
-            pendingDailyCross = { crossedDir, prevActiveDir, storedPrevClose };
-            triggers.push({
-              ruleType: 'daily_move',
-              direction: crossedDir,
-              headline: `日内涨跌幅达 ${changePct >= 0 ? '+' : ''}${changePct}% (阈值 ±${config.dailyPctThreshold}%)`
-            });
+      // alertEnabled === false (e.g. BTC): skip incident/webhook & cross state, keep quote in state list
+      if (evalResult.alertEnabled) {
+        for (const t of evalResult.triggers) {
+          if (t.ruleType === 'spike_15m') triggers.push(t);
+        }
+
+        // I29: Edge/crossing trigger for daily_move (supports pct & bp modes);
+        // missing prevClose never resets session state, and activeDir is committed
+        // only after cooldown passes so suppressed crossings retry later.
+        const canEvaluateDaily = evalResult.mode === 'bp'
+          ? evalResult.dailyBp !== null
+          : changePct !== null;
+        if (canEvaluateDaily) {
+          const prevState = dailyCrossStateMap.get(q.id);
+          const hasValidPrevClose = isValidPositivePrice(q.prevClose);
+          const hasPrevValidClose = Boolean(prevState && isValidPositivePrice(prevState.prevClose));
+          const sameSession = !prevState ||
+            !hasValidPrevClose ||
+            !hasPrevValidClose ||
+            Math.abs(prevState.prevClose - q.prevClose) <= 1e-6;
+          const prevActiveDir = sameSession && prevState ? prevState.activeDir : null;
+          const storedPrevClose = hasValidPrevClose
+            ? q.prevClose
+            : (hasPrevValidClose ? prevState.prevClose : null);
+          const crossedDir = evalResult.crossedDir;
+
+          if (crossedDir !== null) {
+            if (prevActiveDir !== crossedDir) {
+              pendingDailyCross = { crossedDir, prevActiveDir, storedPrevClose };
+              triggers.push({
+                ruleType: 'daily_move',
+                direction: crossedDir,
+                headline: evalResult.dailyCrossCandidate.headline
+              });
+            } else {
+              const nextState = { activeDir: crossedDir, prevClose: storedPrevClose };
+              if (
+                !prevState ||
+                prevState.activeDir !== nextState.activeDir ||
+                prevState.prevClose !== nextState.prevClose
+              ) {
+                dailyCrossStateMap.set(q.id, nextState);
+                crossStateDirty = true;
+              }
+            }
           } else {
-            const nextState = { activeDir: crossedDir, prevClose: storedPrevClose };
+            const nextState = { activeDir: null, prevClose: storedPrevClose };
             if (
               !prevState ||
               prevState.activeDir !== nextState.activeDir ||
@@ -1094,16 +1534,6 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
               dailyCrossStateMap.set(q.id, nextState);
               crossStateDirty = true;
             }
-          }
-        } else {
-          const nextState = { activeDir: null, prevClose: storedPrevClose };
-          if (
-            !prevState ||
-            prevState.activeDir !== nextState.activeDir ||
-            prevState.prevClose !== nextState.prevClose
-          ) {
-            dailyCrossStateMap.set(q.id, nextState);
-            crossStateDirty = true;
           }
         }
       }
@@ -1127,11 +1557,14 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
             category: q.category,
             price: q.price,
             changePct: changePct ?? 0,
+            ...(evalResult.dailyBp !== null ? { dailyBp: evalResult.dailyBp } : {}),
             spike15mPct,
             ruleType: trig.ruleType,
             direction: trig.direction,
             headline: trig.headline,
             impactHint: trig.direction === 'up' ? (assetMeta?.impactUp || '') : (assetMeta?.impactDown || ''),
+            sessionLabel: nowSession.sessionLabel,
+            sessionNote: nowSession.sessionNote,
             triggeredAt: nowIso,
             triggeredAtLocal: nowLocal
           };
@@ -1156,10 +1589,14 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
 
       const defaultImpact = q.id === 'VIX'
         ? (q.price >= 25 ? '市场恐慌升温，注意控制仓位与回撤' : '全球波动率处于可控区间')
-        : ((changePct ?? 0) >= 0 ? (assetMeta?.impactUp || '') : (assetMeta?.impactDown || ''));
+        : ((evalResult.mode === 'bp' ? (evalResult.dailyBp ?? 0) : (changePct ?? 0)) >= 0
+          ? (assetMeta?.impactUp || '')
+          : (assetMeta?.impactDown || ''));
 
       return {
         ...q,
+        alertEnabled: evalResult.alertEnabled,
+        ...(evalResult.dailyBp !== null ? { dailyBp: evalResult.dailyBp } : {}),
         spike15mPct,
         impactHint: defaultImpact
       };
@@ -1250,5 +1687,16 @@ module.exports = {
   clearMacroIncidents,
   pollMacroQuotes,
   getMacroState,
-  startMacroScheduler
+  startMacroScheduler,
+  DEFAULT_MACRO_ASSETS,
+  PRESET_MACRO_ASSETS,
+  DEFAULT_MACRO_CONFIG,
+  LINKAGE_BATCH1_IDS,
+  resolveThresholds,
+  isAlertEnabled,
+  getSessionLabel,
+  getSessionInfo,
+  evaluateMacroQuoteTriggers,
+  mergeMacroConfigWithDefaults,
+  sanitizeMacroAsset
 };
