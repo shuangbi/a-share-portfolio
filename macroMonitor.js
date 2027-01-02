@@ -14,6 +14,7 @@ const DATA_DIR = path.join(__dirname, 'data');
 const MACRO_CONFIG_FILE = path.join(DATA_DIR, 'macro-config.json');
 const MACRO_INCIDENTS_FILE = path.join(DATA_DIR, 'macro-incidents.json');
 const MACRO_DAILY_STATE_FILE = path.join(DATA_DIR, 'macro-daily-cross-state.json');
+const MACRO_LAST_GOOD_FILE = path.join(DATA_DIR, 'macro-last-good.json');
 
 const HISTORY_RETENTION_MS = 30 * 60 * 1000;
 const SPIKE_WINDOW_MS = 15 * 60 * 1000;
@@ -21,12 +22,28 @@ const SPIKE_MIN_AGE_MS = 10 * 60 * 1000; // 参考点年龄至少 10 分钟才�
 
 const MACRO_SOURCE_LABELS = {
   tencent: '腾讯财经',
+  sina: '新浪财经',
   eastmoney: '东方财富',
   akshare_em: 'AkShare(东财)',
   yahoo: 'Yahoo',
   sim: '模拟',
   no_data: '无数据',
   init: '初始化'
+};
+
+// KS11 复用预设定义，同时纳入 DEFAULT_MACRO_ASSETS（老配置通过 linkageKs11Seeded 一次性补齐，防复活）
+const KS11_MACRO_ASSET = {
+  id: 'KS11',
+  secid: '100.KS11',
+  name: '韩国KOSPI',
+  category: '亚太',
+  unit: '点',
+  pinned: true,
+  dailyPctThreshold: 1.5,
+  spikePctThreshold: 0.8,
+  alertEnabled: true,
+  impactUp: '亚太半导体/存储链情绪走强，留意A股半导体联动',
+  impactDown: '亚太科技承压，留意消费电子与芯片情绪波动'
 };
 
 const DEFAULT_MACRO_ASSETS = [
@@ -214,7 +231,8 @@ const DEFAULT_MACRO_ASSETS = [
     alertEnabled: false,
     impactUp: '全球流动性与高风险偏好升温（仅参考，不触发告警）',
     impactDown: '高波动风险资产回落，留意情绪面外溢（仅参考，不触发告警）'
-  }
+  },
+  { ...KS11_MACRO_ASSET }
 ];
 
 const LINKAGE_BATCH1_IDS = ['DXY', 'US10Y', 'NQ', 'HSI', 'HG', 'BTC'];
@@ -231,19 +249,7 @@ const LINKAGE_COMBO_COOLDOWN_MS = 60 * 60 * 1000;
 const LINKAGE_CONFIRM_MIN_ASSETS = 2;
 
 const PRESET_MACRO_ASSETS = [
-  {
-    id: 'KS11',
-    secid: '100.KS11',
-    name: '韩国KOSPI',
-    category: '亚太',
-    unit: '点',
-    pinned: true,
-    dailyPctThreshold: 1.5,
-    spikePctThreshold: 0.8,
-    alertEnabled: true,
-    impactUp: '亚太半导体/存储链情绪走强，留意A股半导体联动',
-    impactDown: '亚太科技承压，留意消费电子与芯片情绪波动'
-  },
+  { ...KS11_MACRO_ASSET },
   {
     id: 'N225',
     secid: '100.N225',
@@ -300,6 +306,7 @@ const historyMap = new Map(); // assetId -> [{ ts, price }]
 const cooldownMap = new Map(); // `${assetId}:${ruleType}:${direction}` -> ts
 const linkageComboCooldownMap = new Map(); // `${direction}:${sortedCombo.join('+')}` -> ts
 const dailyCrossStateMap = new Map(); // assetId -> { activeDir: 'up' | 'down' | null, prevClose: number | null }
+const lastGoodQuoteMap = new Map(); // assetId -> { ...quote, fetchedAt: string }
 const seenNewsIds = new Set();
 let latestQuotes = [];
 let latestNews = [];
@@ -378,6 +385,90 @@ function saveDailyCrossState() {
 }
 
 loadDailyCrossState();
+
+function loadLastGoodQuotes() {
+  try {
+    if (!fs.existsSync(MACRO_LAST_GOOD_FILE)) return;
+    const parsed = JSON.parse(fs.readFileSync(MACRO_LAST_GOOD_FILE, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    for (const [id, entry] of Object.entries(parsed)) {
+      if (!id || !entry || typeof entry !== 'object') continue;
+      if (entry.source === 'no_data' || entry.source === 'sim') continue;
+      const price = Number(entry.price);
+      if (!isValidPositivePrice(price)) continue;
+      const { stale, staleSince, ...clean } = entry;
+      lastGoodQuoteMap.set(id, {
+        ...clean,
+        id,
+        price,
+        fetchedAt: entry.fetchedAt || null
+      });
+    }
+  } catch {
+    // Non-fatal: start with empty last-good snapshot
+  }
+}
+
+function saveLastGoodQuotes() {
+  try {
+    ensureDataDir();
+    const obj = {};
+    for (const [id, entry] of lastGoodQuoteMap.entries()) {
+      if (!id || !entry || !isValidPositivePrice(Number(entry.price))) continue;
+      obj[id] = entry;
+    }
+    const tmpFile = `${MACRO_LAST_GOOD_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), 'utf8');
+    fs.renameSync(tmpFile, MACRO_LAST_GOOD_FILE);
+  } catch {
+    // Non-fatal persistence failure
+  }
+}
+
+function getLastGoodEntry(lastGoodMap, id) {
+  if (!lastGoodMap || !id) return null;
+  const entry = lastGoodMap instanceof Map
+    ? lastGoodMap.get(id)
+    : (typeof lastGoodMap === 'object' && Object.prototype.hasOwnProperty.call(lastGoodMap, id)
+      ? lastGoodMap[id]
+      : null);
+  if (!entry || typeof entry !== 'object') return null;
+  const quote = entry.quote && typeof entry.quote === 'object' ? entry.quote : entry;
+  const fetchedAt = entry.fetchedAt || quote.fetchedAt || quote.staleSince || null;
+  if (!quote || quote.source === 'no_data' || quote.source === 'sim') return null;
+  if (!isValidPositivePrice(Number(quote.price))) return null;
+  return { quote, fetchedAt };
+}
+
+/**
+ * Pure helper: fill no_data / invalid quotes from a last-good snapshot map/object.
+ * Marks filled entries with stale: true and staleSince (original fetchedAt), keeping original source.
+ */
+function applyLastGoodFallback(quotes, lastGoodMap = lastGoodQuoteMap) {
+  if (!Array.isArray(quotes)) return [];
+  return quotes.map(q => {
+    if (!q || typeof q !== 'object') return q;
+    const isFreshLive = q.source !== 'no_data' && q.source !== 'sim' && isValidPositivePrice(Number(q.price));
+    if (isFreshLive) return q;
+    const lg = getLastGoodEntry(lastGoodMap, q.id);
+    if (!lg) return q;
+    const saved = lg.quote;
+    return {
+      ...saved,
+      id: q.id,
+      secid: q.secid || saved.secid,
+      name: q.name || saved.name,
+      category: q.category || saved.category,
+      unit: q.unit || saved.unit,
+      pinned: q.pinned !== undefined ? q.pinned : (saved.pinned !== false),
+      source: saved.source || q.source,
+      stale: true,
+      staleSince: lg.fetchedAt || null
+    };
+  });
+}
+
+loadLastGoodQuotes();
 
 function sanitizePositiveNumber(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -555,7 +646,9 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
 
   const assets = [];
   const missingLabels = [];
+  const staleLabels = [];
   const voteItems = [];
+  let staleCount = 0;
   let warmVotes = 0;
   let coldVotes = 0;
 
@@ -565,6 +658,7 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
     const q = quoteById.get(id);
 
     const hasValidSource = Boolean(q && q.source !== 'no_data' && q.source !== 'sim');
+    const isStale = Boolean(hasValidSource && q.stale === true);
     const price = hasValidSource && isValidPositivePrice(Number(q.price)) ? Number(q.price) : null;
     const hasChangePct = hasValidSource && q.changePct !== null && q.changePct !== undefined && q.changePct !== '' && Number.isFinite(Number(q.changePct));
     const changePct = hasChangePct ? Number(q.changePct) : null;
@@ -596,6 +690,12 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
       source
     };
     if (dailyBp !== null) assetEntry.dailyBp = dailyBp;
+    if (isStale) {
+      assetEntry.stale = true;
+      if (q.staleSince) assetEntry.staleSince = q.staleSince;
+      staleCount += 1;
+      staleLabels.push(`${name}(${id})`);
+    }
     assets.push(assetEntry);
 
     const isInverse = LINKAGE_INVERSE_IDS.has(id);
@@ -635,7 +735,10 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
   const reasons = voteItems.map(v => v.text);
 
   let sentiment;
-  if (assets.length < LINKAGE_MIN_VALID_ASSETS) {
+  if (assets.length === 0) {
+    sentiment = '数据不足';
+    reasons.unshift('数据源故障或暂未拉取到有效报价，请检查网络或稍后重试');
+  } else if (assets.length < LINKAGE_MIN_VALID_ASSETS) {
     sentiment = '数据不足';
     reasons.unshift(`有效核心资产仅 ${assets.length} 个（需≥${LINKAGE_MIN_VALID_ASSETS}），暂不足以判定开盘情绪`);
   } else {
@@ -648,6 +751,10 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
     }
   }
 
+  if (staleCount > 0) {
+    reasons.push(`含 ${staleCount} 项休市/源故障前最后价：${staleLabels.join('、')}`);
+  }
+
   if (missingLabels.length > 0) {
     reasons.push(`缺失(已剔除)：${missingLabels.join('、')}`);
   }
@@ -658,6 +765,7 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
     reasons,
     assets,
     asOf: state && typeof state === 'object' && state.lastPollAt ? state.lastPollAt : null,
+    staleCount,
     disclaimer: LINKAGE_DISCLAIMER
   };
 }
@@ -865,7 +973,7 @@ function evaluateMacroQuoteTriggers(quote, asset, config = DEFAULT_MACRO_CONFIG,
     triggers: []
   };
 
-  if (!quote || typeof quote !== 'object' || quote.source === 'no_data' || !isValidPositivePrice(quote.price)) {
+  if (!quote || typeof quote !== 'object' || quote.stale === true || quote.source === 'no_data' || !isValidPositivePrice(quote.price)) {
     return empty;
   }
 
@@ -980,12 +1088,14 @@ function sanitizeMacroAsset(a) {
  * - Backfills per-asset threshold/alertEnabled defaults without overwriting explicit user values.
  * - Preserves existing asset order and never resurrects old deleted assets.
  * - Appends missing Linkage Batch 1 assets once when linkageBatch1Seeded is not yet true.
+ * - Appends KS11 once when linkageKs11Seeded is not yet true.
  */
 function mergeMacroConfigWithDefaults(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {
       ...DEFAULT_MACRO_CONFIG,
       linkageBatch1Seeded: true,
+      linkageKs11Seeded: true,
       assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
     };
   }
@@ -995,13 +1105,26 @@ function mergeMacroConfigWithDefaults(parsed) {
     : DEFAULT_MACRO_ASSETS.map(a => ({ ...a }));
 
   const seeded = Boolean(parsed.linkageBatch1Seeded);
+  const ks11Seeded = Boolean(parsed.linkageKs11Seeded);
   let assets = existingAssets;
-  if (!seeded && hasUserAssets) {
+  if (hasUserAssets) {
     const existingIds = new Set(existingAssets.map(a => a.id));
     const existingSecids = new Set(existingAssets.map(a => a.secid));
-    const additions = DEFAULT_MACRO_ASSETS
-      .filter(a => LINKAGE_BATCH1_IDS.includes(a.id) && !existingIds.has(a.id) && !existingSecids.has(a.secid))
-      .map(a => ({ ...a }));
+    const additions = [];
+    if (!seeded) {
+      for (const a of DEFAULT_MACRO_ASSETS) {
+        if (LINKAGE_BATCH1_IDS.includes(a.id) && !existingIds.has(a.id) && !existingSecids.has(a.secid)) {
+          additions.push({ ...a });
+          existingIds.add(a.id);
+          existingSecids.add(a.secid);
+        }
+      }
+    }
+    if (!ks11Seeded && !existingIds.has(KS11_MACRO_ASSET.id) && !existingSecids.has(KS11_MACRO_ASSET.secid)) {
+      additions.push({ ...KS11_MACRO_ASSET });
+      existingIds.add(KS11_MACRO_ASSET.id);
+      existingSecids.add(KS11_MACRO_ASSET.secid);
+    }
     if (additions.length > 0) {
       assets = [...existingAssets, ...additions];
     }
@@ -1014,6 +1137,7 @@ function mergeMacroConfigWithDefaults(parsed) {
       ? Boolean(parsed.linkageConfirmEnabled)
       : DEFAULT_MACRO_CONFIG.linkageConfirmEnabled,
     linkageBatch1Seeded: seeded,
+    linkageKs11Seeded: ks11Seeded,
     assets
   };
 }
@@ -1024,6 +1148,7 @@ function readMacroConfig() {
     const fresh = {
       ...DEFAULT_MACRO_CONFIG,
       linkageBatch1Seeded: true,
+      linkageKs11Seeded: true,
       assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
     };
     fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(fresh, null, 2), 'utf8');
@@ -1036,6 +1161,7 @@ function readMacroConfig() {
     return {
       ...DEFAULT_MACRO_CONFIG,
       linkageBatch1Seeded: true,
+      linkageKs11Seeded: true,
       assets: DEFAULT_MACRO_ASSETS.map(a => ({ ...a }))
     };
   }
@@ -1058,6 +1184,7 @@ function writeMacroConfig(input) {
       ? Boolean(input.linkageConfirmEnabled)
       : prev.linkageConfirmEnabled,
     linkageBatch1Seeded: true,
+    linkageKs11Seeded: true,
     assets: assets.length > 0 ? assets : prev.assets
   };
   fs.writeFileSync(MACRO_CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
@@ -1125,12 +1252,156 @@ const TENCENT_MACRO_MAP = {
   NDX: { sym: 'us.IXIC', kind: 'tilde' },
   SPX: { sym: 'us.INX', kind: 'tilde' },
   HSTECH: { sym: 'hkHSTECH', kind: 'tilde' },
+  HSI: { sym: 'hkHSI', kind: 'tilde' },
   KS11: { sym: 'gzKS11', kind: 'gz' },
   N225: { sym: 'gzN225', kind: 'gz' },
   CL00Y: { sym: 'hf_CL', kind: 'hf' },
   B00Y: { sym: 'hf_OIL', kind: 'hf' },
-  GC00Y: { sym: 'hf_GC', kind: 'hf' }
+  GC00Y: { sym: 'hf_GC', kind: 'hf' },
+  HG: { sym: 'hf_HG', kind: 'hf' }
 };
+
+const SINA_MACRO_MAP = {
+  CN00Y: { sym: 'hf_CHA50CFD', kind: 'hf' },
+  NQ: { sym: 'hf_NQ', kind: 'hf' },
+  HG: { sym: 'hf_HG', kind: 'hf' },
+  GC00Y: { sym: 'hf_GC', kind: 'hf' },
+  BTC: { sym: 'hf_BTC', kind: 'hf' },
+  USDCNH: { sym: 'fx_susdcnh', kind: 'fx' },
+  DXY: { sym: 'DINIW', kind: 'diniw' }
+};
+
+/**
+ * Pure helper: parse one Sina hq_str quote body according to its field format (hf / fx / diniw).
+ * Returns normalized quote with source:'sina', or null when price is missing/invalid/non-positive.
+ * Never fabricates changePct=0 when changePct cannot be read or derived from prevClose.
+ */
+function parseSinaMacroFields(body, kind, asset) {
+  if (!body || !asset || !asset.id) return null;
+  const f = String(body).split(',');
+  let price = NaN;
+  let prevClose = null;
+  let open = NaN;
+  let high = NaN;
+  let low = NaN;
+  let change = null;
+  let changePct = null;
+
+  if (kind === 'hf') {
+    // hf 字段: [0]现价 [4]高 [5]低 [7]昨结(prevClose) [8]今开
+    price = Number(f[0]);
+    if (!isValidPositivePrice(price)) return null;
+    const rawPrevClose = f[7] !== undefined && f[7] !== '' ? Number(f[7]) : NaN;
+    prevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
+    high = f[4] !== undefined && f[4] !== '' ? Number(f[4]) : NaN;
+    low = f[5] !== undefined && f[5] !== '' ? Number(f[5]) : NaN;
+    open = f[8] !== undefined && f[8] !== '' ? Number(f[8]) : NaN;
+    if (prevClose !== null) {
+      change = Number((price - prevClose).toFixed(4));
+      changePct = Number((((price - prevClose) / prevClose) * 100).toFixed(2));
+    }
+  } else if (kind === 'fx') {
+    // fx_susdcnh 样例: "06:00:00,6.668100,6.668200,6.668100,20,6.669100,6.669200,6.667200,6.668100,离岸人民币（香港）,-0.010000,-0.000800,..."
+    // 取 [1] 为 price，[10] 为 changePct(%)，prevClose 由 price / (1 + changePct / 100) 推导
+    price = Number(f[1]);
+    if (!isValidPositivePrice(price)) return null;
+    const hasChangePct = f[10] !== undefined && f[10] !== '' && Number.isFinite(Number(f[10]));
+    changePct = hasChangePct ? Number(Number(f[10]).toFixed(4)) : null;
+    if (changePct !== null) {
+      const denom = 1 + changePct / 100;
+      const derivedPrevClose = denom > 0 ? price / denom : NaN;
+      prevClose = isValidPositivePrice(derivedPrevClose) ? Number(derivedPrevClose.toFixed(6)) : null;
+      change = prevClose !== null ? Number((price - prevClose).toFixed(4)) : null;
+    }
+    open = f[5] !== undefined && f[5] !== '' ? Number(f[5]) : NaN;
+    high = f[6] !== undefined && f[6] !== '' ? Number(f[6]) : NaN;
+    low = f[7] !== undefined && f[7] !== '' ? Number(f[7]) : NaN;
+  } else if (kind === 'diniw') {
+    // DINIW 实测样例: "06:05:01,107.4388,107.4388,107.4844,399,107.4734,107.4787,107.4388,107.4388,美元指数,2027-01-02"
+    // 注：[2] 亦为昨收候选，但实测中与现价一致；当前更稳取 [1] 为 price，[3] 为 prevClose，据此计算 changePct
+    price = Number(f[1]);
+    if (!isValidPositivePrice(price)) return null;
+    const rawPrevClose = f[3] !== undefined && f[3] !== '' ? Number(f[3]) : NaN;
+    prevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
+    if (prevClose !== null) {
+      change = Number((price - prevClose).toFixed(4));
+      changePct = Number((((price - prevClose) / prevClose) * 100).toFixed(2));
+    }
+    open = f[5] !== undefined && f[5] !== '' ? Number(f[5]) : NaN;
+    high = f[6] !== undefined && f[6] !== '' ? Number(f[6]) : NaN;
+    low = f[7] !== undefined && f[7] !== '' ? Number(f[7]) : NaN;
+  } else {
+    return null;
+  }
+
+  return {
+    id: asset.id,
+    secid: asset.secid,
+    name: asset.name,
+    category: asset.category,
+    unit: asset.unit,
+    pinned: asset.pinned !== false,
+    price,
+    changePct: Number.isFinite(changePct) ? changePct : null,
+    change: Number.isFinite(change) ? change : null,
+    high: isValidPositivePrice(high) ? high : price,
+    low: isValidPositivePrice(low) ? low : price,
+    open: isValidPositivePrice(open) ? open : price,
+    prevClose: isValidPositivePrice(prevClose) ? prevClose : null,
+    source: 'sina'
+  };
+}
+
+/**
+ * Pure helper: parse a full Sina hq.sinajs.cn response string into macro quotes.
+ */
+function parseSinaMacroResponse(text, assets) {
+  if (!text || !Array.isArray(assets) || assets.length === 0) return [];
+  const rawMap = new Map();
+  const re = /var\s+hq_str_([A-Za-z0-9_]+)\s*=\s*"([^"]*)"/g;
+  let m;
+  while ((m = re.exec(String(text))) !== null) {
+    if (m[1] && m[2]) rawMap.set(m[1], m[2]);
+  }
+
+  const out = [];
+  for (const asset of assets) {
+    if (!asset || !asset.id) continue;
+    const meta = SINA_MACRO_MAP[asset.id];
+    if (!meta) continue;
+    const body = rawMap.get(meta.sym);
+    if (!body) continue;
+    const quote = parseSinaMacroFields(body, meta.kind, asset);
+    if (quote && isValidPositivePrice(quote.price)) {
+      out.push(quote);
+    }
+  }
+  return out;
+}
+
+async function fetchSinaMacroQuotes(assets) {
+  const mapped = (Array.isArray(assets) ? assets : [])
+    .map(a => ({ asset: a, meta: SINA_MACRO_MAP[a.id] }))
+    .filter(x => x.meta);
+  if (mapped.length === 0) return [];
+  const syms = [...new Set(mapped.map(x => x.meta.sym))].join(',');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`https://hq.sinajs.cn/list=${syms}`, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        'Referer': 'https://finance.sina.com.cn'
+      }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = new TextDecoder('gbk').decode(await res.arrayBuffer());
+    return parseSinaMacroResponse(text, mapped.map(x => x.asset));
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 function makeNoDataMacroQuote(asset) {
   return {
@@ -1205,9 +1476,11 @@ async function fetchTencentMacroQuotes(assets) {
         const hasChange = f[4] !== undefined && f[4] !== '' && Number.isFinite(Number(f[4]));
         const hasChangePct = f[5] !== undefined && f[5] !== '' && Number.isFinite(Number(f[5]));
         change = hasChange ? Number(f[4]) : 0;
-        changePct = hasChangePct ? Number(f[5]) : null;
         const derivedPrevClose = hasChange ? Number((price - change).toFixed(2)) : NaN;
         prevClose = isValidPositivePrice(derivedPrevClose) ? derivedPrevClose : null;
+        changePct = hasChangePct
+          ? Number(f[5])
+          : (prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : null);
         open = prevClose !== null ? prevClose : price;
         high = price;
         low = price;
@@ -1274,12 +1547,16 @@ async function fetchEastmoneyMacroQuotes(assets) {
       const price = Number(row.f2);
       if (!isValidPositivePrice(price)) return null;
       const hasChangePct = row.f3 !== null && row.f3 !== undefined && row.f3 !== '' && row.f3 !== '-';
-      const changePct = hasChangePct ? Number(row.f3) : NaN;
+      const rawChangePct = hasChangePct ? Number(row.f3) : NaN;
       const change = Number(row.f4);
       const high = Number(row.f15);
       const low = Number(row.f16);
       const open = Number(row.f17);
-      const prevClose = Number(row.f18);
+      const rawPrevClose = Number(row.f18);
+      const validPrevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
+      const changePct = Number.isFinite(rawChangePct)
+        ? rawChangePct
+        : (validPrevClose !== null ? Number((((price - validPrevClose) / validPrevClose) * 100).toFixed(2)) : null);
       return {
         id: asset.id,
         secid: asset.secid,
@@ -1288,12 +1565,12 @@ async function fetchEastmoneyMacroQuotes(assets) {
         unit: asset.unit,
         pinned: asset.pinned !== false,
         price,
-        changePct: Number.isFinite(changePct) ? changePct : null,
+        changePct,
         change: Number.isFinite(change) ? change : 0,
         high: isValidPositivePrice(high) ? high : price,
         low: isValidPositivePrice(low) ? low : price,
         open: isValidPositivePrice(open) ? open : price,
-        prevClose: isValidPositivePrice(prevClose) ? prevClose : null,
+        prevClose: validPrevClose,
         source: 'eastmoney'
       };
     }).filter(Boolean);
@@ -1378,6 +1655,59 @@ async function sendMacroWebhook(webhookUrl, webhookType, incident) {
     });
   } catch {
     // non-fatal webhook delivery failure
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchYahooUs10y(asset) {
+  if (!asset) return null;
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=5d&interval=1d';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const result = json?.chart?.result?.[0];
+    const meta = result?.meta;
+    const rawPrice = Number(meta?.regularMarketPrice);
+    if (!isValidPositivePrice(rawPrice)) return null;
+    const price = Number(rawPrice.toFixed(4));
+    const closes = (result?.indicators?.quote?.[0]?.close || [])
+      .map(Number)
+      .filter(v => isValidPositivePrice(v));
+    const rawPrevClose = isValidPositivePrice(Number(meta?.previousClose))
+      ? Number(meta.previousClose)
+      : (closes.length >= 2 ? Number(closes[closes.length - 2]) : Number(meta?.chartPreviousClose));
+    const prevClose = isValidPositivePrice(rawPrevClose) ? Number(rawPrevClose.toFixed(4)) : null;
+    const change = prevClose !== null ? Number((price - prevClose).toFixed(4)) : null;
+    const changePct = prevClose !== null ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : null;
+    const dailyBp = prevClose !== null ? Number(((price - prevClose) * 100).toFixed(2)) : null;
+    const rawHigh = Number(meta?.regularMarketDayHigh);
+    const rawLow = Number(meta?.regularMarketDayLow);
+    return {
+      id: asset.id,
+      secid: asset.secid,
+      name: asset.name,
+      category: asset.category,
+      unit: asset.unit,
+      pinned: asset.pinned !== false,
+      price,
+      changePct,
+      change,
+      ...(dailyBp !== null ? { dailyBp } : {}),
+      high: isValidPositivePrice(rawHigh) ? rawHigh : price,
+      low: isValidPositivePrice(rawLow) ? rawLow : price,
+      open: price,
+      prevClose,
+      source: 'yahoo'
+    };
+  } catch {
+    return null;
   } finally {
     clearTimeout(timeout);
   }
@@ -1667,14 +1997,42 @@ async function fetchMacroQuotesMerged(assets) {
       }
     }
   } catch {
-    // Non-fatal: fall through to Eastmoney for all missing assets
+    // Non-fatal: fall through to Sina for missing assets
   }
 
-  // 2. Fallback: Eastmoney for any assets missing from Tencent
+  // 2. Fallback: Sina for mapped assets missing from Tencent
   const missingAfterTencent = assets.filter(a => !quoteById.has(a.id));
   if (missingAfterTencent.length > 0) {
     try {
-      const emQuotes = await fetchEastmoneyMacroQuotes(missingAfterTencent);
+      const sinaQuotes = await fetchSinaMacroQuotes(missingAfterTencent);
+      for (const q of sinaQuotes) {
+        if (q && isValidPositivePrice(q.price)) {
+          quoteById.set(q.id, q);
+        }
+      }
+    } catch {
+      // Non-fatal: fall through to Yahoo / Eastmoney / AkShare
+    }
+  }
+
+  // 3. Fallback: Yahoo chart API (^TNX) for US10Y
+  const us10yAsset = assets.find(a => a.id === 'US10Y' && !quoteById.has(a.id));
+  if (us10yAsset) {
+    try {
+      const us10yQuote = await fetchYahooUs10y(us10yAsset);
+      if (us10yQuote && isValidPositivePrice(us10yQuote.price)) {
+        quoteById.set(us10yQuote.id, us10yQuote);
+      }
+    } catch {
+      // Non-fatal: fall through to Eastmoney / AkShare
+    }
+  }
+
+  // 4. Fallback: Eastmoney for any assets missing after Tencent/Sina/Yahoo
+  const missingAfterYahoo = assets.filter(a => !quoteById.has(a.id));
+  if (missingAfterYahoo.length > 0) {
+    try {
+      const emQuotes = await fetchEastmoneyMacroQuotes(missingAfterYahoo);
       for (const q of emQuotes) {
         if (q && isValidPositivePrice(q.price)) {
           quoteById.set(q.id, q);
@@ -1685,7 +2043,7 @@ async function fetchMacroQuotesMerged(assets) {
     }
   }
 
-  // 3. Fallback: AkShare global spot for any still-missing assets
+  // 5. Fallback: AkShare global spot for any still-missing assets
   const missingAfterEm = assets.filter(a => !quoteById.has(a.id));
   if (missingAfterEm.length > 0) {
     const akMap = await fetchAkshareGlobalSpot().catch(() => null);
@@ -1696,12 +2054,16 @@ async function fetchMacroQuotesMerged(assets) {
         if (live && isValidPositivePrice(Number(live.price))) {
           const price = Number(live.price);
           const hasChangePct = live.changePct !== null && live.changePct !== undefined && live.changePct !== '';
-          const changePct = hasChangePct ? Number(live.changePct) : NaN;
+          const rawChangePct = hasChangePct ? Number(live.changePct) : NaN;
           const change = Number(live.change);
           const high = Number(live.high);
           const low = Number(live.low);
           const open = Number(live.open);
-          const prevClose = Number(live.prevClose);
+          const rawPrevClose = Number(live.prevClose);
+          const validPrevClose = isValidPositivePrice(rawPrevClose) ? rawPrevClose : null;
+          const changePct = Number.isFinite(rawChangePct)
+            ? rawChangePct
+            : (validPrevClose !== null ? Number((((price - validPrevClose) / validPrevClose) * 100).toFixed(2)) : null);
           quoteById.set(asset.id, {
             id: asset.id,
             secid: asset.secid,
@@ -1710,12 +2072,12 @@ async function fetchMacroQuotesMerged(assets) {
             unit: asset.unit,
             pinned: asset.pinned !== false,
             price,
-            changePct: Number.isFinite(changePct) ? changePct : null,
+            changePct,
             change: Number.isFinite(change) ? change : 0,
             high: isValidPositivePrice(high) ? high : price,
             low: isValidPositivePrice(low) ? low : price,
             open: isValidPositivePrice(open) ? open : price,
-            prevClose: isValidPositivePrice(prevClose) ? prevClose : null,
+            prevClose: validPrevClose,
             source: 'akshare_em'
           });
         }
@@ -1786,8 +2148,10 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       latestNews = newsItems;
     }
 
+    const quotesWithFallback = applyLastGoodFallback(quotes, lastGoodQuoteMap);
+
     let crossStateDirty = false;
-    const enrichedQuotes = quotes.map(q => {
+    const enrichedQuotes = quotesWithFallback.map(q => {
       const cutoff30m = now - HISTORY_RETENTION_MS;
       const prevHist = (historyMap.get(q.id) || []).filter(
         p => p && p.ts >= cutoff30m && isValidPositivePrice(p.price)
@@ -1795,8 +2159,8 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
       const assetMeta = assets.find(a => a.id === q.id);
       const alertEnabled = isAlertEnabled(assetMeta);
 
-      // B05: Never record invalid/null prices or evaluate spike/daily triggers on no_data
-      if (!isValidPositivePrice(q.price)) {
+      // B05 + stale guard: Never record invalid/null/stale prices or evaluate spike/daily triggers
+      if (q.stale === true || q.source === 'no_data' || !isValidPositivePrice(q.price)) {
         historyMap.set(q.id, prevHist);
         return {
           ...q,
@@ -1952,6 +2316,22 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
 
     if (crossStateDirty) {
       saveDailyCrossState();
+    }
+
+    let lastGoodDirty = false;
+    for (const q of enrichedQuotes) {
+      if (!q || q.stale === true || q.source === 'no_data' || q.source === 'sim') continue;
+      if (!isValidPositivePrice(Number(q.price))) continue;
+      const { stale, staleSince, spike15mPct, ...clean } = q;
+      lastGoodQuoteMap.set(q.id, {
+        ...clean,
+        price: Number(q.price),
+        fetchedAt: nowIso
+      });
+      lastGoodDirty = true;
+    }
+    if (lastGoodDirty) {
+      saveLastGoodQuotes();
     }
 
     if (newIncidents.length > 0) {
@@ -2119,5 +2499,11 @@ module.exports = {
   getSessionInfo,
   evaluateMacroQuoteTriggers,
   mergeMacroConfigWithDefaults,
-  sanitizeMacroAsset
+  sanitizeMacroAsset,
+  MACRO_SOURCE_LABELS,
+  TENCENT_MACRO_MAP,
+  SINA_MACRO_MAP,
+  parseSinaMacroFields,
+  parseSinaMacroResponse,
+  applyLastGoodFallback
 };

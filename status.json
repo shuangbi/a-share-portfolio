@@ -1,18 +1,48 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T09:46:00+08:00",
+  "updated_at": "2027-01-02T10:00:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "联动第三批 #29 已交付待审查（gemini/monitoring-linkage-confirmation-alerts）",
+      "status": "全球联动信号条数据修复已交付待审查（gemini/monitoring-linkage-data-fix）",
       "bubble": "等待审查",
-      "progress_note": "已完成任务 #29 gemini/monitoring-linkage-confirmation-alerts（联动第三批）：macroMonitor.js 新增配置项 linkageConfirmEnabled（默认 true，read/writeMacroConfig 与 mergeMacroConfigWithDefaults 兼容旧配置）、核心资产组 CORE_LINKAGE_IDS（8 资产）、方向归一化 riskDirection(asset, changeSign)、组合键 buildLinkageComboKey、纯函数 evaluateLinkageConfirmation(recentIncidents, newIncident, now, options)（15m 窗口同向计数/同资产只计一次/BTC与非核心及breaking_news排除/60m 组合冷却支持 options.lastComboAt 注入）；pollMacroQuotes 接入印证门控（开时单资产标 webhookSuppressed:'awaiting_confirmation'，成立时推一条附印证组合说明的 webhook 并标相关 incident webhookSent；关时完全回旧行为；breaking_news 不受影响；BTC 永不参与）；新增 tests/linkageConfirmation.test.js。未运行任何 shell 命令、未 commit/push，语法检查与单测待劳拉执行。",
+      "progress_note": "已完成分支 gemini/monitoring-linkage-data-fix：macroMonitor.js 新增新浪 hf/fx/DINIW 解析与 fetchSinaMacroQuotes、Yahoo ^TNX fetchYahooUs10y，腾讯补映射 HSI/HG，合并顺序改为 腾讯->新浪->Yahoo(US10Y)->东财->AkShare；KS11 纳入 DEFAULT_MACRO_ASSETS 并加 linkageKs11Seeded 一次性补齐防复活；新增 data/macro-last-good.json 原子落盘与启动加载，poll 缺数据时用 last-good 填充标 stale:true + staleSince 且不进 history/不触发告警；buildLinkageBrief 支持 stale 计票、输出 staleCount 并区分全缺失数据源故障文案；server.js /api/macro/linkage-brief 空数据或超时先 poll；新增 tests/linkageDataFix.test.js。未运行任何 shell 命令、未 commit/push，语法检查与单测待劳拉执行。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-linkage-data-fix",
+      "title": "修复全球联动信号条全 no_data（新浪/Yahoo/腾讯补映射/KS11/last-good，未运行 shell）",
+      "status": "done",
+      "assignee": "gemini",
+      "workstream": "monitoring",
+      "branch": "gemini/monitoring-linkage-data-fix",
+      "changes": [
+        "macroMonitor.js：新增 MACRO_SOURCE_LABELS.sina='新浪财经'；TENCENT_MACRO_MAP 补映射 HSI(hkHSI, tilde) 与 HG(hf_HG, hf)；gz 分支在 changePct 缺失时用 prevClose 推导。",
+        "macroMonitor.js：新增 SINA_MACRO_MAP（CN00Y/NQ/HG/GC00Y/BTC/USDCNH/DXY）、纯函数 parseSinaMacroFields / parseSinaMacroResponse 与 fetchSinaMacroQuotes（Referer: https://finance.sina.com.cn、GBK 解码、超时保护、只收有效正价、changePct 推导不出保持 null）。",
+        "macroMonitor.js：新增 fetchYahooUs10y（^TNX，计算 dailyBp）；fetchMacroQuotesMerged 顺序改为 腾讯 -> 新浪 -> Yahoo(US10Y) -> 东财 -> AkShare；东财与 AkShare 在 changePct 缺失时用 prevClose 推导，推导不出保持 null。",
+        "macroMonitor.js：KS11_MACRO_ASSET 复用预设定义同时加入 DEFAULT_MACRO_ASSETS 与 PRESET_MACRO_ASSETS；mergeMacroConfigWithDefaults / readMacroConfig / writeMacroConfig 新增 linkageKs11Seeded 一次性补齐标记，防复活用户已删资产。",
+        "macroMonitor.js：新增 data/macro-last-good.json 原子落盘（tmp+rename，含 fetchedAt）与启动加载，新增纯函数 applyLastGoodFallback；pollMacroQuotes 在告警评估前做 last-good 填充（stale:true + staleSince，保留原 source），并在评估循环及 evaluateMacroQuoteTriggers 中拒绝 stale 价（不进 history、不触发 spike/daily/webhook）。",
+        "macroMonitor.js：buildLinkageBrief 允许有效 stale 资产计入与计票，返回 staleCount，reasons 标注休市/源故障前最后价，全缺失时说明数据源故障（非休市无价）。",
+        "macroMonitor.js：导出 MACRO_SOURCE_LABELS、TENCENT_MACRO_MAP、SINA_MACRO_MAP、parseSinaMacroFields、parseSinaMacroResponse、applyLastGoodFallback。",
+        "server.js：GET /api/macro/linkage-brief 在 state.quotes 为空或 lastPollAt 超过 pollIntervalSec*2 时先 await pollMacroQuotes 再 build（失败非致命回退）。",
+        "tests/linkageDataFix.test.js（新增）：node:test + node:assert/strict 纯函数用例覆盖新浪 hf/fx/DINIW 解析、缺失字段保持 null、last-good 填充与 stale 不告警、buildLinkageBrief stale 计票与全缺失文案、KS11 默认存在与防复活。"
+      ],
+      "not_changed": [
+        "未改无关模块与前端文件",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "test_cases": [
+        { "name": "新浪 hf/fx/DINIW 解析", "input": "hf_CHA50CFD/hf_NQ/hf_HG/hf_GC/hf_BTC、fx_susdcnh 实测样例、DINIW 实测样例", "expected": "正确提取 price/prevClose/change/changePct 与 source='sina'；缺失/无效价拒收或保持 changePct=null", "executed": false },
+        { "name": "last-good 填充与 stale 不告警", "input": "applyLastGoodFallback + evaluateMacroQuoteTriggers(stale:true)", "expected": "no_data 填充 stale:true + staleSince 并保留原 source；实时价不覆盖；sim 快照拒收；stale 报价不触发告警", "executed": false },
+        { "name": "buildLinkageBrief stale 计票与全缺失文案", "input": "含 2 项 stale 报价 + 全 no_data 报价", "expected": "stale 资产计入有效与投票、staleCount=2、reasons 标休市/源故障前最后价；全缺失说明数据源故障", "executed": false },
+        { "name": "KS11 默认存在与一次性补齐防复活", "input": "DEFAULT_MACRO_ASSETS + mergeMacroConfigWithDefaults", "expected": "默认含 KS11(100.KS11)；旧配置无 linkageKs11Seeded 时补齐；标记 true 后删除不复活", "executed": false }
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell/terminal 命令（未执行 node --check 或 node --test），未 commit/push。语法检查与单元测试待劳拉执行。"
+    },
     {
       "id": "monitoring-linkage-confirmation-alerts",
       "title": "【联动3 #29】跨资产印证告警（未运行 shell，测试由劳拉跑）",

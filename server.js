@@ -2130,7 +2130,18 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
 
   if (pathname === '/api/macro/linkage-brief' && req.method === 'GET') {
-    const state = getMacroState();
+    let state = getMacroState();
+    const pollIntervalSec = Number(state?.config?.pollIntervalSec) || 30;
+    const maxAgeMs = Math.max(15, pollIntervalSec) * 2 * 1000;
+    const lastPollMs = state?.lastPollAt ? Date.parse(state.lastPollAt) : NaN;
+    const isStalePoll = !Number.isFinite(lastPollMs) || (Date.now() - lastPollMs) > maxAgeMs;
+    if (!Array.isArray(state?.quotes) || state.quotes.length === 0 || isStalePoll) {
+      try {
+        state = await pollMacroQuotes({ getDigestConfig: readDigestConfig });
+      } catch {
+        // Non-fatal: fall back to current state
+      }
+    }
     return sendJson(res, 200, buildLinkageBrief(state));
   }
 
