@@ -43,50 +43,75 @@ async function fetchEmPool(endpoint, dateStr, pageSize = 300, sort = 'lbc:desc')
   }
 }
 
+function formatDateStr(qdate) {
+  const s = String(qdate || '');
+  return s.length === 8 ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : s;
+}
+
 function classifySentiment(ztCount, lianbanCount, zbRate, maxStreak) {
+  if (ztCount === null || !Number.isFinite(Number(ztCount))) {
+    return { label: '数据缺失', level: 'no_data' };
+  }
+  if (zbRate === null || !Number.isFinite(Number(zbRate))) {
+    return { label: '数据缺失', level: 'no_data' };
+  }
   if (ztCount >= 55 && zbRate < 25) return { label: '情绪高潮', level: 'hot' };
   if (zbRate >= 45 || (ztCount < 20 && zbRate >= 35)) return { label: '分歧退潮', level: 'cold' };
   if (lianbanCount >= 8 && zbRate < 35 && maxStreak >= 4) return { label: '情绪偏暖', level: 'warm' };
   return { label: '震荡分化', level: 'neutral' };
 }
 
-async function fetchLimitUpLadder(dateOpt = '') {
-  const dateStr = String(dateOpt || '').replace(/-/g, '') || getShanghaiYmd();
-  if (
-    cachedLadder.data &&
-    cachedLadder.date === dateStr &&
-    (Date.now() - cachedLadder.fetchedAt) < CACHE_TTL_MS
-  ) {
-    return cachedLadder.data;
+function buildLimitUpPayload({ ztData, zbData, dateStr = '', nowIso } = {}) {
+  const hasZt = Boolean(ztData && typeof ztData === 'object');
+  const hasZb = Boolean(zbData && typeof zbData === 'object');
+  const qdate = String(ztData?.qdate || zbData?.qdate || dateStr);
+  const formattedDate = formatDateStr(qdate);
+  const updatedAt = nowIso || new Date().toISOString();
+
+  if (!hasZt && !hasZb) {
+    return {
+      date: formattedDate,
+      source: 'no_data',
+      updatedAt,
+      summary: {
+        ztCount: null,
+        zbCount: null,
+        zbRate: null,
+        maxStreak: null,
+        lianbanCount: null,
+        sentimentLabel: '数据缺失',
+        sentimentLevel: 'no_data'
+      },
+      topIndustries: [],
+      tiers: [],
+      zbStocks: []
+    };
   }
 
-  const [ztData, zbData] = await Promise.all([
-    fetchEmPool('getTopicZTPool', dateStr, 300, 'lbc:desc').catch(() => null),
-    fetchEmPool('getTopicZBPool', dateStr, 200, 'fbt:asc').catch(() => null)
-  ]);
+  const ztPool = hasZt && Array.isArray(ztData?.pool) ? ztData.pool : [];
+  const zbPool = hasZb && Array.isArray(zbData?.pool) ? zbData.pool : [];
+  const ztCount = hasZt ? (Number(ztData?.tc ?? ztPool.length) || 0) : null;
+  const zbCount = hasZb ? (Number(zbData?.tc ?? zbPool.length) || 0) : null;
+  const totalAttempts = (ztCount !== null && zbCount !== null) ? (ztCount + zbCount) : null;
+  const zbRate = (totalAttempts !== null && totalAttempts > 0)
+    ? Number(((zbCount / totalAttempts) * 100).toFixed(1))
+    : null;
 
-  if (!ztData && cachedLadder.data) {
-    return cachedLadder.data;
-  }
-
-  const ztPool = Array.isArray(ztData?.pool) ? ztData.pool : [];
-  const zbPool = Array.isArray(zbData?.pool) ? zbData.pool : [];
-  const ztCount = Number(ztData?.tc ?? ztPool.length) || 0;
-  const zbCount = Number(zbData?.tc ?? zbPool.length) || 0;
-  const totalAttempts = ztCount + zbCount;
-  const zbRate = totalAttempts > 0 ? Number(((zbCount / totalAttempts) * 100).toFixed(1)) : 0;
+  const missingPools = [];
+  if (!hasZt) missingPools.push('zt');
+  if (!hasZb) missingPools.push('zb');
 
   const tierMap = new Map();
   const industryCounts = new Map();
-  let maxStreak = 0;
-  let lianbanCount = 0;
+  let maxStreakVal = 0;
+  let lianbanCountVal = 0;
 
   for (const r of ztPool) {
     const code = String(r.c || '').padStart(6, '0');
     const sym = normalizeSymbol(code) || (Number(r.m) === 1 ? `sh${code}` : `sz${code}`);
     const streak = Math.max(1, Number(r.lbc) || 1);
-    if (streak > maxStreak) maxStreak = streak;
-    if (streak >= 2) lianbanCount++;
+    if (streak > maxStreakVal) maxStreakVal = streak;
+    if (streak >= 2) lianbanCountVal++;
 
     const industry = String(r.hybk || '其他').trim();
     industryCounts.set(industry, (industryCounts.get(industry) || 0) + 1);
@@ -112,6 +137,9 @@ async function fetchLimitUpLadder(dateOpt = '') {
     if (!tierMap.has(streak)) tierMap.set(streak, []);
     tierMap.get(streak).push(item);
   }
+
+  const maxStreak = hasZt ? maxStreakVal : null;
+  const lianbanCount = hasZt ? lianbanCountVal : null;
 
   const tiers = [...tierMap.entries()]
     .sort((a, b) => b[0] - a[0])
@@ -148,14 +176,15 @@ async function fetchLimitUpLadder(dateOpt = '') {
     .slice(0, 6)
     .map(([name, count]) => ({ name, count }));
 
-  const sentiment = classifySentiment(ztCount, lianbanCount, zbRate, maxStreak);
-  const qdate = String(ztData?.qdate || dateStr);
-  const formattedDate = qdate.length === 8 ? `${qdate.slice(0, 4)}-${qdate.slice(4, 6)}-${qdate.slice(6, 8)}` : qdate;
+  const sentiment = (hasZt && hasZb && totalAttempts === 0)
+    ? { label: '暂无涨停', level: 'neutral' }
+    : classifySentiment(ztCount, lianbanCount, zbRate, maxStreak);
 
-  const payload = {
+  return {
     date: formattedDate,
     source: 'eastmoney',
-    updatedAt: new Date().toISOString(),
+    ...(missingPools.length > 0 ? { missingPools } : {}),
+    updatedAt,
     summary: {
       ztCount,
       zbCount,
@@ -169,11 +198,37 @@ async function fetchLimitUpLadder(dateOpt = '') {
     tiers,
     zbStocks
   };
+}
 
-  cachedLadder = { date: dateStr, data: payload, fetchedAt: Date.now() };
+async function fetchLimitUpLadder(dateOpt = '') {
+  const dateStr = String(dateOpt || '').replace(/-/g, '') || getShanghaiYmd();
+  if (
+    cachedLadder.data &&
+    cachedLadder.date === dateStr &&
+    (Date.now() - cachedLadder.fetchedAt) < CACHE_TTL_MS
+  ) {
+    return cachedLadder.data;
+  }
+
+  const [ztData, zbData] = await Promise.all([
+    fetchEmPool('getTopicZTPool', dateStr, 300, 'lbc:desc').catch(() => null),
+    fetchEmPool('getTopicZBPool', dateStr, 200, 'fbt:asc').catch(() => null)
+  ]);
+
+  if (!ztData && cachedLadder.data) {
+    return cachedLadder.data;
+  }
+
+  const payload = buildLimitUpPayload({ ztData, zbData, dateStr });
+
+  if (ztData && zbData) {
+    cachedLadder = { date: dateStr, data: payload, fetchedAt: Date.now() };
+  }
   return payload;
 }
 
 module.exports = {
-  fetchLimitUpLadder
+  fetchLimitUpLadder,
+  buildLimitUpPayload,
+  classifySentiment
 };
