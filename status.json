@@ -1,18 +1,41 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T13:50:00+08:00",
+  "updated_at": "2027-01-02T14:15:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "【#34】批A-1 数据安全已交付待审查（gemini/general-data-safety）",
+      "status": "【#35】批A-2 CI 自动化测试已交付待审查（gemini/general-ci-tests）",
       "bubble": "等待审查",
-      "progress_note": "已完成任务 #34【批A-1】数据安全（分支 gemini/general-data-safety，基线 master 6dab22b）：新增 dataSafety.js（同目录唯一 tmp+rename 原子写、fsync、readJsonSafe 缺失/损坏/非法/I/O 区分、隔离改名 .corrupt-<ts>-<seq>、N=5 滚动备份 .bak-<ts>-<seq> 失败不阻断主写、A_SHARE_DATA_DIR 动态目录注入、reset 显式确认校验）；改造 portfolioStore.js（损坏绝不回退演示数据，不自动恢复，显式报错含隔离路径与最近备份）；收敛 dataSourceBridge/digestEngine/macroMonitor/screenerEngine/strategyEngine/t0Engine/server kline cache 至 dataSafety（配置/用户数据带备份，纯缓存仅原子写）；/api/portfolio/reset 与 /api/strategies/reset 要求 {confirm:true} 并先备份后重置，前端补 confirm 弹窗与损坏横幅提示；.gitignore 补充全局 *.corrupt-*/*.bak-*/*.tmp*；新增 tests/dataSafety.test.js。未运行任何 shell 命令、未 commit/push，待劳拉执行语法检查、单测与验收。",
+      "progress_note": "已完成任务 #35【批A-2】CI 自动化测试（分支 gemini/general-ci-tests，基线 master 38bc7ba）：package.json 新增 test（node --test tests/*.test.js，兼容 Node 20/22/24 规避 Node 24 目录参数 MODULE_NOT_FOUND）与 check（node scripts/check-syntax.js）并保持 engines >=18.0.0；新增跨平台 scripts/check-syntax.js 遍历根目录 *.js、public/*.js、tests/*.js 逐个 node --check（public/*.js 兼容旧 Node 20/18 ESM 语法重试）；新增 .github/workflows/ci.yml（push master + pull_request，ubuntu-latest + checkout@v4 + setup-node@v4 Node 20，只报告不设门禁，零依赖不跑 npm install/ci）；逐文件复核 tests/ 下全部 8 个测试文件共 79 个用例，均无真实网络请求、无 .env/data/ 依赖（临时目录均走 os.tmpdir + A_SHARE_DATA_DIR）。未运行任何 shell 命令、未 commit/push，待劳拉执行校验与合并。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "general-ci-tests",
+      "title": "【#35】【批A-2】CI 自动化测试（npm test/check + GitHub Actions，只报告不门禁，未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "general",
+      "branch": "gemini/general-ci-tests",
+      "changes": [
+        "package.json：scripts 新增 \"test\": \"node --test tests/*.test.js\"（规避 Node v24 下 `node --test tests/` 目录参数报 MODULE_NOT_FOUND，兼容 Node 20/22/24 POSIX shell glob 展开）与 \"check\": \"node scripts/check-syntax.js\"；engines 保持 \">=18.0.0\"（零运行时依赖、仅用 Node 内置模块，CI 使用 Node 20）。",
+        "scripts/check-syntax.js（新增）：跨平台纯 Node 脚本（不依赖 shell 循环），使用 fs.readdirSync 遍历根目录 *.js、public/*.js、tests/*.js 并逐个执行 `node --check`；对 public/*.js 若在 Node 18 / 较早 Node 20 因无 \"type\":\"module\" 报 `Cannot use import statement outside a module` 或 `Unexpected token 'export'`，则复制为 os.tmpdir() 下临时 .mjs 重试并还原相对路径报错、清理临时目录；失败退出码 1 并逐一指明出错文件与详情。",
+        ".github/workflows/ci.yml（新增）：push 到 master 与 pull_request 触发，permissions contents: read，ubuntu-latest + actions/checkout@v4 + actions/setup-node@v4（node-version: '20'），依次运行 `node -v`、`npm run check`、`npm test`；项目零运行时依赖且无 package-lock.json，不执行 npm install/ci；注释明确说明只报告、不设合并门禁（no branch protection）。",
+        "tests/ 全量离线复核（8 个文件共 79 个用例，无真实网络、无 data/、无 .env 依赖，无需修改或 skip）：dataSafety.test.js（13，os.tmpdir + A_SHARE_DATA_DIR 隔离）、aihotMonitor.test.js（8，全部注入 fetchFn）、datasourceDiagnostics.test.js（9，纯函数 + ALL_PROXY 不 spawn）、linkageDataFix.test.js（7，纯函数）、linkageConfirmation.test.js（7，纯函数）、linkageBrief.test.js（6，纯函数）、globalLinkageAssets.test.js（8，纯函数）、tradingCalendar.test.js（21，纯函数 + os.tmpdir 损坏覆写文件）。",
+        "status.json：记录本单 #35、test/check 命令与 CI 只报告不门禁策略。"
+      ],
+      "not_changed": [
+        "未配置 branch protection 或合并门禁（按 Zhang 批准：只报告）",
+        "未删改任何现有测试用例（全部 8 文件 79 用例均离线且无环境依赖）",
+        "未更新 README（仓库当前无 README.md / readme.md / README.zh.md / README.zh-CN.md）",
+        "未添加 package-lock.json 或任何第三方依赖",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm test、npm run check、node --check、YAML 校验或 git），未 commit/push。待劳拉在本地执行 npm run check、npm test（Node 24 与 CI Node 20）与合并。"
+    },
     {
       "id": "general-data-safety",
       "title": "【#34】【批A-1】数据安全 I04/I39（损坏隔离+滚动备份+原子写+reset确认，未运行 shell）",

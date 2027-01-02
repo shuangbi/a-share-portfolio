@@ -4,7 +4,9 @@
   "description": "China A-Share Stock Portfolio Management & Real-Time Price Monitor",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node scripts/check-syntax.js"
   },
   "engines": {
     "node": ">=18.0.0"
