@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol } = require('./aShareCatalog');
 const { readScreeners, runScreener } = require('./screenerEngine');
+const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const REPORTS_DIR = path.join(DATA_DIR, 'reports');
@@ -53,27 +54,32 @@ function writeDigestConfig(cfg) {
   return merged;
 }
 
-function getBeijingTimeParts(date = new Date()) {
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-    weekday: 'short'
-  });
-  const parts = {};
-  for (const p of fmt.formatToParts(date)) {
-    parts[p.type] = p.value;
+function getBeijingTimeParts(date = new Date(), overrides) {
+  const parts = getBeijingParts(date);
+  const session = getMarketSession(date, overrides);
+  const isWeekday = !parts.isWeekend;
+  return {
+    dateStr: parts.dateStr,
+    timeStr: parts.timeStr,
+    hhmm: parts.colonHhmm,
+    isWeekday,
+    weekday: parts.weekday,
+    isTradingDay: session.isTradingDay,
+    holidayName: session.holidayName
+  };
+}
+
+function shouldAutoRunDigest(cfg, bj) {
+  if (!cfg || !cfg.autoRunEnabled) return false;
+  if (!bj || !bj.dateStr || !bj.hhmm) return false;
+  const weekdaysOnly = cfg.weekdaysOnly !== false;
+  if (weekdaysOnly) {
+    const trading = typeof bj.isTradingDay === 'boolean' ? bj.isTradingDay : Boolean(bj.isWeekday);
+    if (!trading) return false;
   }
-  const dateStr = `${parts.year}-${parts.month}-${parts.day}`;
-  const timeStr = `${parts.hour}:${parts.minute}:${parts.second}`;
-  const hhmm = `${parts.hour}:${parts.minute}`;
-  const isWeekday = !['Sat', 'Sun'].includes(parts.weekday);
-  return { dateStr, timeStr, hhmm, isWeekday, weekday: parts.weekday };
+  if (cfg.lastRunDate === bj.dateStr) return false;
+  const target = /^\d{2}:\d{2}$/.test(cfg.scheduleTime || '') ? cfg.scheduleTime : '15:05';
+  return bj.hhmm >= target;
 }
 
 /**
@@ -766,23 +772,18 @@ function startDigestScheduler(deps) {
   const tick = async () => {
     if (running) return;
     const cfg = readDigestConfig();
-    if (!cfg.autoRunEnabled) return;
     const bj = getBeijingTimeParts();
-    if (cfg.weekdaysOnly && !bj.isWeekday) return;
-    if (cfg.lastRunDate === bj.dateStr) return;
+    if (!shouldAutoRunDigest(cfg, bj)) return;
 
-    const target = /^\d{2}:\d{2}$/.test(cfg.scheduleTime || '') ? cfg.scheduleTime : '15:05';
-    if (bj.hhmm >= target) {
-      running = true;
-      try {
-        console.log(`[DigestScheduler] Auto-generating daily market digest for ${bj.dateStr} at ${bj.timeStr} CST...`);
-        const report = await generateDailyDigest(deps, 'auto');
-        console.log(`[DigestScheduler] Report saved: data/reports/${report.date}.md (webhook: ${JSON.stringify(report.delivery)})`);
-      } catch (err) {
-        console.error('[DigestScheduler] Failed to generate daily digest:', err);
-      } finally {
-        running = false;
-      }
+    running = true;
+    try {
+      console.log(`[DigestScheduler] Auto-generating daily market digest for ${bj.dateStr} at ${bj.timeStr} CST...`);
+      const report = await generateDailyDigest(deps, 'auto');
+      console.log(`[DigestScheduler] Report saved: data/reports/${report.date}.md (webhook: ${JSON.stringify(report.delivery)})`);
+    } catch (err) {
+      console.error('[DigestScheduler] Failed to generate daily digest:', err);
+    } finally {
+      running = false;
     }
   };
 
@@ -799,5 +800,6 @@ module.exports = {
   listDigestReports,
   readDigestReport,
   startDigestScheduler,
-  getBeijingTimeParts
+  getBeijingTimeParts,
+  shouldAutoRunDigest
 };

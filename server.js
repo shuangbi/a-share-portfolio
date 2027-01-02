@@ -38,6 +38,7 @@ const {
   startMacroScheduler
 } = require('./macroMonitor');
 const { getEtfIndexVolumeMonitor, getFuturesIntraday } = require('./etfMonitor');
+const { getMarketSession } = require('./tradingCalendar');
 const {
   readPortfolio,
   writePortfolio,
@@ -1782,6 +1783,14 @@ async function fetchAllAShareMedian(mode = 'auto') {
     const code = decodeURIComponent(futIntradayMatch[1]);
     const data = await getFuturesIntraday(code);
     return sendJson(res, 200, data);
+  }
+
+  if (pathname === '/api/market/session' && req.method === 'GET') {
+    try {
+      return sendJson(res, 200, getMarketSession());
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
   }
 
   if (pathname === '/api/market/limit-up' && req.method === 'GET') {

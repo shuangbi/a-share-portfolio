@@ -6,6 +6,7 @@
 
 const { fetchMarketBreadthSnapshot, getShanghaiIndexAttribution, getSectorAnomalies } = require('./sectorEngine');
 const { fetchLimitUpLadder } = require('./limitUpEngine');
+const { getMarketSession, sessionKeyFor, isSnapshotBaseValid } = require('./tradingCalendar');
 
 let cachedFutures = { list: [], fetchedAt: 0 };
 
@@ -68,54 +69,66 @@ async function fetchChinaIndexFutures() {
   return cachedFutures.list;
 }
 
-const etfSnapshotRing = []; // [{ ts, items: Map<symbol, { symbol, name, group, price, changePct, todayAmountYi }> }]
+const etfSnapshotRing = []; // [{ ts, sessionKey, items: Map<symbol, { symbol, name, group, price, changePct, todayAmountYi }> }]
 
-function computeEtfPulse(broadItems, sectorItems, session, windowMinutes = 3) {
-  const now = Date.now();
+function computeEtfPulse(broadItems, sectorItems, session, windowMinutes = 3, nowTs = Date.now()) {
+  const now = nowTs;
+  const curSessionKey = sessionKeyFor(new Date(now));
   const allTracked = [...broadItems, ...sectorItems].filter(it => !it.noData && it.price !== null);
   const allEtfs = allTracked.filter(it => it.group !== 'index');
-  const last = etfSnapshotRing[etfSnapshotRing.length - 1];
-  if (!last || (now - last.ts) >= 10000) {
-    const itemsMap = new Map();
-    for (const it of allTracked) {
-      itemsMap.set(it.symbol, {
-        symbol: it.symbol,
-        name: it.name,
-        group: it.group,
-        price: it.price,
-        changePct: it.changePct,
-        todayAmountYi: it.todayAmountYi
-      });
-    }
-    etfSnapshotRing.push({ ts: now, items: itemsMap });
-    while (etfSnapshotRing.length > 64) etfSnapshotRing.shift();
-  }
 
-  const cur = etfSnapshotRing[etfSnapshotRing.length - 1];
-  let base = etfSnapshotRing[0];
-  const targetTs = cur.ts - Math.max(1, windowMinutes) * 60 * 1000;
-  let bestDiff = Math.abs(base.ts - targetTs);
-  for (const snap of etfSnapshotRing) {
-    if (snap === cur) continue;
-    const diff = Math.abs(snap.ts - targetTs);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      base = snap;
+  let cur = null;
+  if (curSessionKey) {
+    const last = etfSnapshotRing[etfSnapshotRing.length - 1];
+    if (!last || last.sessionKey !== curSessionKey || (now - last.ts) >= 10000) {
+      const itemsMap = new Map();
+      for (const it of allTracked) {
+        itemsMap.set(it.symbol, {
+          symbol: it.symbol,
+          name: it.name,
+          group: it.group,
+          price: it.price,
+          changePct: it.changePct,
+          todayAmountYi: it.todayAmountYi
+        });
+      }
+      etfSnapshotRing.push({ ts: now, sessionKey: curSessionKey, items: itemsMap });
+      while (etfSnapshotRing.length > 64) etfSnapshotRing.shift();
+    }
+    const latest = etfSnapshotRing[etfSnapshotRing.length - 1];
+    if (latest && latest.sessionKey === curSessionKey) {
+      cur = latest;
     }
   }
 
-  const windowSec = Math.max(0, Math.round((cur.ts - base.ts) / 1000));
+  let base = null;
+  if (cur && curSessionKey) {
+    const targetTs = cur.ts - Math.max(1, windowMinutes) * 60 * 1000;
+    let bestDiff = Infinity;
+    for (const snap of etfSnapshotRing) {
+      if (snap === cur) continue;
+      if (snap.sessionKey !== curSessionKey) continue;
+      if (!isSnapshotBaseValid(cur.ts, snap.ts, windowMinutes)) continue;
+      const diff = Math.abs(snap.ts - targetTs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        base = snap;
+      }
+    }
+  }
+
+  const windowSec = (cur && base) ? Math.max(0, Math.round((cur.ts - base.ts) / 1000)) : 0;
   const dtMin = Math.max(0.25, windowSec / 60);
   const elapsedMins = Math.max(5, Math.round((session?.elapsedFraction || 0.5) * 240));
 
   const deltas = [];
   for (const it of allEtfs) {
-    const b = base.items.get(it.symbol);
+    const b = base ? base.items.get(it.symbol) : null;
     const deltaPct = b ? Number((it.changePct - b.changePct).toFixed(2)) : 0;
     const deltaAmountYi = b ? Math.max(0, Number((it.todayAmountYi - b.todayAmountYi).toFixed(2))) : 0;
     const avgRate = it.todayAmountYi / elapsedMins;
     const pulseRate = deltaAmountYi / dtMin;
-    const surgeRatio = avgRate > 0 && windowSec >= 10 ? Number((pulseRate / avgRate).toFixed(2)) : 1;
+    const surgeRatio = (b && avgRate > 0 && windowSec >= 10) ? Number((pulseRate / avgRate).toFixed(2)) : 1;
     deltas.push({
       symbol: it.symbol,
       name: it.name,
@@ -145,20 +158,22 @@ function computeEtfPulse(broadItems, sectorItems, session, windowMinutes = 3) {
 
   // Detect 10-minute broad market shock and attribute primary drivers
   let marketShock = null;
-  if (session?.isTrading && etfSnapshotRing.length >= 2) {
+  if (session?.isTrading && cur && curSessionKey && etfSnapshotRing.length >= 2) {
     const target10m = cur.ts - 10 * 60 * 1000;
-    let base10m = etfSnapshotRing[0];
-    let diff10m = Math.abs(base10m.ts - target10m);
+    let base10m = null;
+    let diff10m = Infinity;
     for (const snap of etfSnapshotRing) {
       if (snap === cur) continue;
+      if (snap.sessionKey !== curSessionKey) continue;
+      if (!isSnapshotBaseValid(cur.ts, snap.ts, 10)) continue;
       const d = Math.abs(snap.ts - target10m);
       if (d < diff10m) {
         diff10m = d;
         base10m = snap;
       }
     }
-    const sec10m = Math.round((cur.ts - base10m.ts) / 1000);
-    if (sec10m >= 60) {
+    const sec10m = base10m ? Math.round((cur.ts - base10m.ts) / 1000) : 0;
+    if (base10m && sec10m >= 60) {
       const candidates = [
         { symbol: 'sh000001', name: '上证指数', threshold: 0.25 },
         { symbol: 'sz399006', name: '创业板指', threshold: 0.45 },
@@ -290,34 +305,24 @@ function estimateIntradayVolumeFraction(elapsedMins) {
   return 1;
 }
 
-function getTradingSessionProgress() {
-  const now = new Date();
-  const shanghaiStr = now.toLocaleString('en-US', { timeZone: 'Asia/Shanghai', hour12: false });
-  const shDate = new Date(shanghaiStr);
-  const day = shDate.getDay(); // 0 Sun, 6 Sat
-  const hh = shDate.getHours();
-  const mm = shDate.getMinutes();
-  const mins = hh * 60 + mm;
-  const hhmm = `${String(hh).padStart(2, '0')}${String(mm).padStart(2, '0')}`;
-
-  if (day === 0 || day === 6) {
-    return { isTrading: false, elapsedFraction: 1, hhmm: '1500', sessionLabel: '休市(周末)' };
-  }
-  if (mins < 9 * 60 + 30) {
-    return { isTrading: false, elapsedFraction: 1, hhmm: '0930', sessionLabel: '盘前' };
-  }
-  if (mins <= 11 * 60 + 30) {
-    const elapsed = Math.max(1, mins - (9 * 60 + 30));
-    return { isTrading: true, elapsedFraction: estimateIntradayVolumeFraction(elapsed), hhmm, sessionLabel: `盘中 (${elapsed}/240分)` };
-  }
-  if (mins < 13 * 60) {
-    return { isTrading: true, elapsedFraction: 0.62, hhmm: '1130', sessionLabel: '午间休市 (120/240分)' };
-  }
-  if (mins < 15 * 60) {
-    const elapsed = 120 + (mins - 13 * 60);
-    return { isTrading: true, elapsedFraction: estimateIntradayVolumeFraction(elapsed), hhmm, sessionLabel: `盘中 (${elapsed}/240分)` };
-  }
-  return { isTrading: false, elapsedFraction: 1, hhmm: '1500', sessionLabel: '已收盘' };
+function getTradingSessionProgress(now = new Date(), overrides) {
+  const s = getMarketSession(now, overrides);
+  const elapsedFraction = !s.isTrading
+    ? 1
+    : (s.phase === 'lunch' ? 0.62 : estimateIntradayVolumeFraction(s.elapsedMins));
+  return {
+    isTrading: s.isTrading,
+    elapsedFraction,
+    hhmm: s.hhmm,
+    sessionLabel: s.sessionLabel,
+    dateStr: s.dateStr,
+    isTradingDay: s.isTradingDay,
+    isWeekend: s.isWeekend,
+    holidayName: s.holidayName,
+    calendarCovered: s.calendarCovered,
+    phase: s.phase,
+    elapsedMins: s.elapsedMins
+  };
 }
 
 function formatYmd(raw) {
@@ -911,40 +916,46 @@ async function getEtfIndexVolumeMonitor({ fetchLiveQuotesMultiSource, stepSimQuo
 const futuresIntradayMap = new Map(); // code -> { date, points: [{ ts, t, price, spotPrice, basis, changePct }] }
 const futuresWebhookCooldown = new Map();
 
-function recordAndComputeFuturesPulse(enrichedFutures, todayStr, session) {
-  const now = Date.now();
-  const hhmm = new Date().toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }).slice(0, 5);
+function recordAndComputeFuturesPulse(enrichedFutures, todayStr, session, nowTs = Date.now()) {
+  const now = nowTs;
+  const curSessionKey = sessionKeyFor(new Date(now));
+  const hhmm = new Date(now).toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }).slice(0, 5);
   return enrichedFutures.map(f => {
     let rec = futuresIntradayMap.get(f.code);
     if (!rec || rec.date !== todayStr || (rec.prevSettle && rec.prevSettle !== f.prevSettle)) {
       rec = { date: todayStr, prevSettle: f.prevSettle, points: [] };
       futuresIntradayMap.set(f.code, rec);
     }
-    const last = rec.points[rec.points.length - 1];
-    if (!last || (now - last.ts) >= 10000) {
-      rec.points.push({
-        ts: now,
-        t: hhmm,
-        price: f.price,
-        spotPrice: f.spotPrice,
-        basis: f.basis,
-        prevSettle: f.prevSettle,
-        changePct: f.changePct
-      });
-      if (rec.points.length > 1500) rec.points.shift();
+    if (curSessionKey) {
+      const last = rec.points[rec.points.length - 1];
+      if (!last || last.sessionKey !== curSessionKey || (now - last.ts) >= 10000) {
+        rec.points.push({
+          ts: now,
+          sessionKey: curSessionKey,
+          t: hhmm,
+          price: f.price,
+          spotPrice: f.spotPrice,
+          basis: f.basis,
+          prevSettle: f.prevSettle,
+          changePct: f.changePct
+        });
+        if (rec.points.length > 1500) rec.points.shift();
+      }
     }
 
-    if (!session?.isTrading) {
+    if (!session?.isTrading || !curSessionKey) {
       return { ...f, delta5mPct: null, windowSec5m: 0 };
     }
 
-    // Find baseline ~5 minutes ago (at least 60s ago) with matching prevSettle
+    // Find baseline ~5 minutes ago (at least 45s ago) within same continuous trading session & max age
     let base5m = null;
     const targetTs = now - 5 * 60 * 1000;
     let bestDiff = Infinity;
     for (const pt of rec.points) {
       if (now - pt.ts < 45000) continue;
       if (pt.prevSettle && pt.prevSettle !== f.prevSettle) continue;
+      if (pt.sessionKey !== curSessionKey) continue;
+      if (!isSnapshotBaseValid(now, pt.ts, 5)) continue;
       const diff = Math.abs(pt.ts - targetTs);
       if (diff < bestDiff) {
         bestDiff = diff;
@@ -1059,5 +1070,6 @@ async function getFuturesIntraday(code) {
 
 module.exports = {
   getEtfIndexVolumeMonitor,
-  getFuturesIntraday
+  getFuturesIntraday,
+  getTradingSessionProgress
 };

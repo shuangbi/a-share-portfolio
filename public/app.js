@@ -200,6 +200,30 @@ function getAllTrackedSymbols() {
 }
 
 // --- Beijing Clock & A-Share Market Status ---
+let marketSessionCache = null; // { dateStr, isTradingDay, holidayName }
+let marketSessionFetchInFlight = false;
+
+async function refreshMarketSessionCache() {
+  if (marketSessionFetchInFlight) return;
+  marketSessionFetchInFlight = true;
+  try {
+    const res = await fetch(`/api/market/session?_t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && typeof data.dateStr === 'string' && typeof data.isTradingDay === 'boolean') {
+      marketSessionCache = {
+        dateStr: data.dateStr,
+        isTradingDay: data.isTradingDay,
+        holidayName: data.holidayName || null
+      };
+    }
+  } catch {
+    // Fallback to weekend rule when /api/market/session is unreachable
+  } finally {
+    marketSessionFetchInFlight = false;
+  }
+}
+
 function updateMarketClock() {
   const now = new Date();
   const bjStr = now.toLocaleString('zh-CN', {
@@ -216,6 +240,9 @@ function updateMarketClock() {
 
   const bjParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
     weekday: 'short',
     hour: '2-digit',
     minute: '2-digit',
@@ -223,11 +250,19 @@ function updateMarketClock() {
   }).formatToParts(now);
 
   const partMap = Object.fromEntries(bjParts.map(p => [p.type, p.value]));
+  const todayStr = `${partMap.year}-${partMap.month}-${partMap.day}`;
+  const hourVal = partMap.hour === '24' ? 0 : Number(partMap.hour);
   const isWeekend = partMap.weekday === 'Sat' || partMap.weekday === 'Sun';
-  const mins = Number(partMap.hour) * 60 + Number(partMap.minute);
+  const mins = hourVal * 60 + Number(partMap.minute);
 
+  const hasFreshSession = Boolean(marketSessionCache && marketSessionCache.dateStr === todayStr);
   const badge = document.getElementById('market-status-badge');
-  if (isWeekend) {
+  if (hasFreshSession && !marketSessionCache.isTradingDay) {
+    badge.textContent = marketSessionCache.holidayName
+      ? `休市（${marketSessionCache.holidayName}）`
+      : '休市 (周末)';
+    badge.className = 'badge badge-neutral';
+  } else if (!hasFreshSession && isWeekend) {
     badge.textContent = '休市 (周末)';
     badge.className = 'badge badge-neutral';
   } else if (mins < 555) {
@@ -4583,6 +4618,8 @@ async function init() {
 
   updateMarketClock();
   setInterval(updateMarketClock, 1000);
+  refreshMarketSessionCache().then(() => updateMarketClock());
+  setInterval(refreshMarketSessionCache, 60 * 1000);
   safeRunModule('事件绑定', () => bindEvents());
   safeRunModule('持仓风控轮播', () => startRiskTickerTimer());
 
