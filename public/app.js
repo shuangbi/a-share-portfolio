@@ -7,6 +7,7 @@ import { initEtfVolumeMonitor } from './etfMonitor.js';
 import { initLimitUpView } from './limitUpView.js';
 import { initPortfolioRisk } from './portfolioRisk.js';
 import { initRegimeThermometer } from './regimeThermometer.js';
+import { initIntradayMicro } from './intradayMicro.js';
 import { getLang, setLang, applyI18n } from './i18n.js';
 import { renderIntradayChartPro, renderKlineChartPro } from './chartPro.js';
 
@@ -5166,6 +5167,9 @@ async function init() {
   fetchLinkageBrief();
   setInterval(fetchLinkageBrief, 60 * 1000);
   safeRunModule('市场环境温度计', () => initRegimeThermometer({
+    showToast: (title, msg, isErr) => showToast(title, msg, isErr)
+  }));
+  safeRunModule('日内微观承接', () => initIntradayMicro({
     showToast: (title, msg, isErr) => showToast(title, msg, isErr)
   }));
   safeRunModule('AIHOT热点', () => initAihotPanel());

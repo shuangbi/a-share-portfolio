@@ -14,6 +14,29 @@
   ],
   "tasks": [
     {
+      "id": "monitoring-intraday-vwap",
+      "title": "【#42】日内微观承接：VWAP贴合度+量价异常（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "alice",
+      "workstream": "monitoring",
+      "branch": "alice/monitoring-intraday-vwap",
+      "changes": [
+        "intradayMicroEngine.js（新增）：导出 VWAP_BANDS/VWAP_BAND_LABELS/TURNOVER_EXTREME_PCT/TURNOVER_LOOKBACK_DAYS/TURNOVER_MIN_SAMPLE_DAYS/UPPER_SHADOW_THRESHOLDS/VOLUME_PROXY_DISCLOSURE/INTRADAY_MICRO_DISCLAIMER 及纯函数 classifyVwapBand/selectPriorBars/computeTurnoverPercentile/computeUpperShadow/evaluateIntradaySymbol/summarizeIntradayMicro/buildIntradayMicro；四档 VWAP 分档(>=0.25/0~0.25/-0.35~0/<-0.35)、20日换手分位((#prior<today+0.5*#equal)/n*100，样本<10为null，真换手 turnover 与量能代理 volume_proxy 分两档并披露)、上影线预警(shadowPct>=1.2 且 shadow>1.8*body，body=0 时 shadow>0)、五类 flags(upper_shadow/turnover_extreme/volume_price_anomaly/flow_divergence/dip_absorption，tick 缺失不触发，orderImbalance 只透传)；overall 去重、watchlist/resonance 分组独立统计、valid=0 返回 no_data 不冒充 0；buildIntradayMicro 全 deps 注入、单源/单股失败隔离、日线并发<=6、sim/no_data 屏蔽、自选剔指数上限30披露截断、共振只取 isResonance 最多5。",
+        "server.js：① recordTickAndGetMicrostructure 诚实性小修（vwap/vwapDevPct/tickFlowRatio/orderImbalance 缺数据改 null）；② 补导 getDailySignalEventSummary、引入 buildIntradayMicro，在 /api/market/regime 后新增 GET /api/market/intraday-micro（fetchLiveQuotesMultiSource + micro，日线 fetchKlineBars(sym,'101',30) 并发<=6，no_data 返回 200）。",
+        "signalEngine.js：仅在第 8 节 micro VWAP/Tick 分支补 Number.isFinite(micro.vwapDevPct) && Number.isFinite(micro.tickFlowRatio) 守卫，防止 JS 中 null<=0.38 误转为 0<=0.38===true 而在首次采样时误触发「均价线下方资金派发(流向0%)」；未改任何计分权重或阈值。",
+        "public/index.html + public/intradayMicro.js + public/app.js + public/styles.css：在首页 #regime-thermometer-bar 后新增 #intraday-micro-bar；intradayMicro.js 启动拉一次+刷新按钮，展示站稳比例/回踩偏离均值/最深标的/自选与共振小计/预警 pills/代理标签与 disclaimer，no_data 与失败明示不隐藏不显示 0，全部动态文本经 esc()；styles.css 末尾追加最小 .intraday-micro-bar/.imicro-* 样式。",
+        "tests/intradayMicro.test.js（新增）：node:test + node:assert/strict 全 mock，覆盖三锚点手算、分档边界(0.25/0/-0.35)、全缺失/部分缺失、换手真值/代理/样本<10、分位等值、上影线边界(恰1.2/浮点/body=0/恰1.8倍)、五类 flags 与 tick 缺失不触发、selectPriorBars、buildIntradayMicro fake deps（缺 deps/单源失败/截断/共振空组/并发<=6/sim屏蔽）以及 signalEngine 消费 null tickFlowRatio 不误触发回归用例。",
+        "status.json：登记 #42 reviewing（assignee: alice），未改动他人任务或 agent 状态。"
+      ],
+      "not_changed": [
+        "未修改 signalEngine 计分权重/阈值",
+        "未修改 screenerEngine/screenerDigest/chartPro/strategiesView（#43 吉尔并行区）",
+        "未修改 Regime/联动/归因口径与其它页面",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或无头浏览器验收），未 commit/push。待劳拉 review + 跑 check/test + 无头浏览器(port 3466, label vwap) + 推分支开 PR 合并。"
+    },
+    {
       "id": "interface-multi-timeframe-matrix",
       "title": "【#43】多周期共振矩阵：15分/60分/日/周（未运行 shell）",
       "status": "reviewing",
