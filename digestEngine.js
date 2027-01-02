@@ -3,6 +3,7 @@ const path = require('path');
 const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol } = require('./aShareCatalog');
 const { readScreeners, runScreener } = require('./screenerEngine');
 const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
+const { buildLinkageBrief, getMacroState } = require('./macroMonitor');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const REPORTS_DIR = path.join(DATA_DIR, 'reports');
@@ -233,10 +234,54 @@ function formatSignedMoney(val) {
   return `${n >= 0 ? '+' : ''}${formatMoney(n)}`;
 }
 
+function buildLinkageSectionMarkdown(linkage) {
+  const modeMap = {
+    preopen: '盘前/隔夜',
+    intraday: '盘中印证',
+    holiday: '休市参考',
+    afterhours: '盘后参考'
+  };
+  const lines = [];
+  lines.push('## 隔夜联动');
+  if (!linkage || typeof linkage !== 'object') {
+    lines.push('- **开盘情绪**：数据不足');
+    lines.push('- *隔夜信号只解释开盘情绪，不代表全天方向*');
+    return lines.join('\n');
+  }
+  const modeText = modeMap[linkage.mode] || linkage.mode || '—';
+  const asOfText = linkage.asOf || '暂无时点';
+  lines.push(`- **时段口径**：${modeText} | **开盘情绪**：**${linkage.sentiment || '数据不足'}** | **数据时点**：${asOfText}`);
+  const reasons = Array.isArray(linkage.reasons) ? linkage.reasons : [];
+  if (reasons.length > 0) {
+    lines.push(`- **依据条目**：${reasons.join('；')}`);
+  }
+  const assets = Array.isArray(linkage.assets) ? linkage.assets : [];
+  if (assets.length > 0) {
+    lines.push('');
+    lines.push('| 资产 | 最新价 | 涨跌幅 | 来源 |');
+    lines.push('| --- | ---: | ---: | --- |');
+    for (const a of assets) {
+      const priceStr = Number.isFinite(Number(a.price)) ? Number(a.price).toFixed(a.id === 'USDCNH' ? 4 : 2) : 'no_data';
+      const hasBp = a.dailyBp !== null && a.dailyBp !== undefined && Number.isFinite(Number(a.dailyBp));
+      const hasPct = a.changePct !== null && a.changePct !== undefined && Number.isFinite(Number(a.changePct));
+      const bpText = hasBp ? `${Number(a.dailyBp) > 0 ? '+' : ''}${a.dailyBp}bp` : '';
+      const changeText = hasPct
+        ? `${formatSignPct(a.changePct)}${bpText ? ` (${bpText})` : ''}`
+        : (bpText || 'no_data');
+      lines.push(`| ${a.name} (${a.id}) | ${priceStr} | ${changeText} | ${a.source || '—'} |`);
+    }
+  }
+  lines.push(`- *${linkage.disclaimer || '隔夜信号只解释开盘情绪，不代表全天方向'}*`);
+  return lines.join('\n');
+}
+
 function buildDigestMarkdown(report) {
   const lines = [];
   lines.push(`# 📊 A股每日市场复盘与选股简报 (${report.date})`);
   lines.push(`> 生成时间：${report.generatedAtLocal} (北京时间) | 触发方式：${report.trigger === 'auto' ? '收盘后自动执行' : '手动触发'}`);
+  lines.push('');
+
+  lines.push(buildLinkageSectionMarkdown(report.linkage));
   lines.push('');
 
   lines.push('## 一、主要指数表现');
@@ -683,6 +728,9 @@ async function generateDailyDigest(deps, trigger = 'manual') {
     screenerResults.push(res);
   }
 
+  const macroStateProvider = typeof deps?.getMacroState === 'function' ? deps.getMacroState : getMacroState;
+  const linkage = buildLinkageBrief(macroStateProvider());
+
   const report = {
     id: bj.dateStr,
     date: bj.dateStr,
@@ -690,6 +738,7 @@ async function generateDailyDigest(deps, trigger = 'manual') {
     generatedAtLocal: `${bj.dateStr} ${bj.timeStr}`,
     trigger,
     showTotalMarketValue: config.showTotalMarketValue !== false,
+    linkage,
     indices,
     breadth,
     sectors,
@@ -801,5 +850,7 @@ module.exports = {
   readDigestReport,
   startDigestScheduler,
   getBeijingTimeParts,
-  shouldAutoRunDigest
+  shouldAutoRunDigest,
+  buildLinkageSectionMarkdown,
+  buildDigestMarkdown
 };

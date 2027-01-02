@@ -218,6 +218,11 @@ const DEFAULT_MACRO_ASSETS = [
 ];
 
 const LINKAGE_BATCH1_IDS = ['DXY', 'US10Y', 'NQ', 'HSI', 'HG', 'BTC'];
+const LINKAGE_CORE_IDS = ['CN00Y', 'USDCNH', 'NQ', 'NDX', 'HSTECH', 'HSI', 'KS11', 'DXY', 'US10Y'];
+const LINKAGE_HOLIDAY_EXTRA_IDS = ['BTC', 'GC00Y'];
+const LINKAGE_INVERSE_IDS = new Set(['USDCNH', 'DXY', 'US10Y']);
+const LINKAGE_DISCLAIMER = '隔夜信号只解释开盘情绪，不代表全天方向';
+const LINKAGE_MIN_VALID_ASSETS = 3;
 
 const PRESET_MACRO_ASSETS = [
   {
@@ -502,6 +507,151 @@ function getSessionInfo(date = new Date(), overrides) {
 
 function getSessionLabel(date = new Date(), overrides) {
   return getSessionInfo(date, overrides).sessionLabel;
+}
+
+function mapSessionLabelToLinkageMode(sessionLabel) {
+  if (sessionLabel === '休市') return 'holiday';
+  if (sessionLabel === '盘中' || sessionLabel === '午间') return 'intraday';
+  if (sessionLabel === '盘后') return 'afterhours';
+  return 'preopen';
+}
+
+function formatSignedValue(num, digits = 2, suffix = '%') {
+  const n = Number(num);
+  const sign = n > 0 ? '+' : '';
+  return `${sign}${n.toFixed(digits)}${suffix}`;
+}
+
+/**
+ * Pure function: build a qualitative overnight/pre-open/intraday linkage snapshot
+ * from macro state quotes without mutating input or performing network/FS I/O
+ * (aside from tradingCalendar when overrides is omitted).
+ */
+function buildLinkageBrief(state, date = new Date(), overrides) {
+  const dt = date instanceof Date ? date : new Date(date);
+  const session = getSessionInfo(dt, overrides);
+  const mode = mapSessionLabelToLinkageMode(session.sessionLabel);
+  const cfg = state && typeof state === 'object' && state.config && typeof state.config === 'object'
+    ? state.config
+    : DEFAULT_MACRO_CONFIG;
+  const configAssets = Array.isArray(cfg.assets) ? cfg.assets : [];
+  const rawQuotes = state && typeof state === 'object' && Array.isArray(state.quotes) ? state.quotes : [];
+  const quoteById = new Map();
+  for (const q of rawQuotes) {
+    if (q && q.id) quoteById.set(String(q.id).toUpperCase(), q);
+  }
+
+  const targetIds = mode === 'holiday'
+    ? [...LINKAGE_CORE_IDS, ...LINKAGE_HOLIDAY_EXTRA_IDS]
+    : [...LINKAGE_CORE_IDS];
+
+  const assets = [];
+  const missingLabels = [];
+  const voteItems = [];
+  let warmVotes = 0;
+  let coldVotes = 0;
+
+  for (const id of targetIds) {
+    const assetMeta = configAssets.find(a => String(a?.id || '').toUpperCase() === id) || findKnownAssetDefaults(id);
+    const displayName = assetMeta?.name || id;
+    const q = quoteById.get(id);
+
+    const hasValidSource = Boolean(q && q.source !== 'no_data' && q.source !== 'sim');
+    const price = hasValidSource && isValidPositivePrice(Number(q.price)) ? Number(q.price) : null;
+    const hasChangePct = hasValidSource && q.changePct !== null && q.changePct !== undefined && q.changePct !== '' && Number.isFinite(Number(q.changePct));
+    const changePct = hasChangePct ? Number(q.changePct) : null;
+
+    const thresholds = resolveThresholds(assetMeta || { id }, cfg);
+    let dailyBp = null;
+    if (hasValidSource && thresholds.mode === 'bp') {
+      if (q.dailyBp !== null && q.dailyBp !== undefined && q.dailyBp !== '' && Number.isFinite(Number(q.dailyBp))) {
+        dailyBp = Number(Number(q.dailyBp).toFixed(2));
+      } else if (price !== null && isValidPositivePrice(Number(q.prevClose))) {
+        dailyBp = Number(((price - Number(q.prevClose)) * 100).toFixed(2));
+      } else if (q.change !== null && q.change !== undefined && q.change !== '' && Number.isFinite(Number(q.change)) && Number(q.change) !== 0) {
+        dailyBp = Number((Number(q.change) * 100).toFixed(2));
+      }
+    }
+
+    if (!hasValidSource || price === null || (changePct === null && dailyBp === null)) {
+      missingLabels.push(`${displayName}(${id})`);
+      continue;
+    }
+
+    const name = q.name || displayName;
+    const source = q.source || 'unknown';
+    const assetEntry = {
+      id,
+      name,
+      price,
+      changePct,
+      source
+    };
+    if (dailyBp !== null) assetEntry.dailyBp = dailyBp;
+    assets.push(assetEntry);
+
+    const isInverse = LINKAGE_INVERSE_IDS.has(id);
+    let metric = null;
+    let halfThreshold = null;
+    let metricText = '';
+
+    if (thresholds.mode === 'bp' && dailyBp !== null) {
+      metric = dailyBp;
+      halfThreshold = thresholds.dailyBpThreshold / 2;
+      metricText = formatSignedValue(dailyBp, Number.isInteger(dailyBp) ? 0 : 1, 'bp');
+    } else if (changePct !== null) {
+      const pctThreshold = thresholds.mode === 'bp'
+        ? (sanitizePositiveNumber(cfg.dailyPctThreshold) ?? DEFAULT_MACRO_CONFIG.dailyPctThreshold)
+        : thresholds.dailyPctThreshold;
+      metric = changePct;
+      halfThreshold = pctThreshold / 2;
+      metricText = formatSignedValue(changePct, 2, '%');
+    }
+
+    if (metric !== null && halfThreshold !== null && halfThreshold > 0 && Math.abs(metric) >= halfThreshold) {
+      const isUp = metric > 0;
+      const voteDir = isInverse ? (isUp ? 'cold' : 'warm') : (isUp ? 'warm' : 'cold');
+      if (voteDir === 'warm') warmVotes += 1;
+      else coldVotes += 1;
+      const dirDesc = isInverse
+        ? (id === 'USDCNH' ? (isUp ? '贬值偏冷' : '升值偏暖') : (isUp ? '上行偏冷' : '下行偏暖'))
+        : (isUp ? '偏暖' : '偏冷');
+      voteItems.push({
+        strength: Math.abs(metric) / halfThreshold,
+        text: `${name} ${metricText}（${dirDesc}）`
+      });
+    }
+  }
+
+  voteItems.sort((a, b) => b.strength - a.strength);
+  const reasons = voteItems.map(v => v.text);
+
+  let sentiment;
+  if (assets.length < LINKAGE_MIN_VALID_ASSETS) {
+    sentiment = '数据不足';
+    reasons.unshift(`有效核心资产仅 ${assets.length} 个（需≥${LINKAGE_MIN_VALID_ASSETS}），暂不足以判定开盘情绪`);
+  } else {
+    const netVotes = warmVotes - coldVotes;
+    if (netVotes >= 2) sentiment = '偏暖';
+    else if (netVotes <= -2) sentiment = '偏冷';
+    else sentiment = '中性';
+    if (voteItems.length === 0) {
+      reasons.push('核心资产波动均未达半数阈值，整体中性观望');
+    }
+  }
+
+  if (missingLabels.length > 0) {
+    reasons.push(`缺失(已剔除)：${missingLabels.join('、')}`);
+  }
+
+  return {
+    mode,
+    sentiment,
+    reasons,
+    assets,
+    asOf: state && typeof state === 'object' && state.lastPollAt ? state.lastPollAt : null,
+    disclaimer: LINKAGE_DISCLAIMER
+  };
 }
 
 /**
@@ -1692,6 +1842,10 @@ module.exports = {
   PRESET_MACRO_ASSETS,
   DEFAULT_MACRO_CONFIG,
   LINKAGE_BATCH1_IDS,
+  LINKAGE_CORE_IDS,
+  LINKAGE_HOLIDAY_EXTRA_IDS,
+  LINKAGE_DISCLAIMER,
+  buildLinkageBrief,
   resolveThresholds,
   isAlertEnabled,
   getSessionLabel,
