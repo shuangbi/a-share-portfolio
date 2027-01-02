@@ -693,7 +693,7 @@ function renderFeedHealthIndicator() {
             <span>${esc(e.label)}</span>
           </span>
           <span class="fh-pop-right mono">
-            <span class="${lvl === 'error' ? 'down-text' : lvl === 'warn' ? 'warn-text' : 'up-text'}">${esc((e.sources || [e.source]).map(formatSourceLabel).join(' + '))}</span>
+            <span class="health-text-${lvl}">${esc((e.sources || [e.source]).map(formatSourceLabel).join(' + '))}</span>
             ${e.detail ? `<span class="muted"> · ${esc(e.detail)}</span>` : ''}
           </span>
         </li>
