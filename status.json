@@ -1,18 +1,66 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T10:00:00+08:00",
+  "updated_at": "2027-01-02T10:12:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "全球联动信号条数据修复已交付待审查（gemini/monitoring-linkage-data-fix）",
+      "status": "网页 build 版本号已交付待审查（gemini/interface-build-version）",
       "bubble": "等待审查",
-      "progress_note": "已完成分支 gemini/monitoring-linkage-data-fix：macroMonitor.js 新增新浪 hf/fx/DINIW 解析与 fetchSinaMacroQuotes、Yahoo ^TNX fetchYahooUs10y，腾讯补映射 HSI/HG，合并顺序改为 腾讯->新浪->Yahoo(US10Y)->东财->AkShare；KS11 纳入 DEFAULT_MACRO_ASSETS 并加 linkageKs11Seeded 一次性补齐防复活；新增 data/macro-last-good.json 原子落盘与启动加载，poll 缺数据时用 last-good 填充标 stale:true + staleSince 且不进 history/不触发告警；buildLinkageBrief 支持 stale 计票、输出 staleCount 并区分全缺失数据源故障文案；server.js /api/macro/linkage-brief 空数据或超时先 poll；新增 tests/linkageDataFix.test.js。未运行任何 shell 命令、未 commit/push，语法检查与单测待劳拉执行。",
+      "progress_note": "已完成 #31（分支 gemini/interface-build-version）：server.js 纯 fs 解析 .git/HEAD（支持目录/worktree gitfile+commondir/detached HEAD/refs/packed-refs）与 package.json version 降级，启动时冻结生成单一真相源 BUILD_INFO，并在 enforceApiAuth 之后新增 GET /api/version 返回 { build, commit, version, startedAt, node }；public/index.html 顶栏 .market-meta 新增低调 #app-build-version；public/styles.css 补充小字弱色 mono 样式与 .market-meta flex-wrap；public/app.js 启动时异步 fetchBuildVersion()（失败静默隐藏、不报错不阻塞、悬停 title 显示详情）。未运行任何 shell 命令、未 commit/push，待劳拉语法检查、接口实测和无头浏览器验收。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-build-version",
+      "title": "【#31】网页 build 版本号显示（/api/version + 顶栏低调标签，未运行 shell）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "interface",
+      "branch": "gemini/interface-build-version",
+      "changes": [
+        "server.js：新增纯 fs 版本解析函数 formatBeijingTimestamp / readPackageVersion / isValidCommitHash / readGitRefFromDir / readGitPackedRef / resolveGitCommitShort / buildVersionInfo，启动时生成并冻结单一真相源 BUILD_INFO（优先 git commit 短哈希 + 北京时间 YYYY-MM-DD HH:mm；支持 .git 目录、worktree gitfile+commondir、detached HEAD、loose refs 与 packed-refs；无 git 降级 package.json version + 启动时间；全部 try/catch 保护不崩启动）。",
+        "server.js：在 handleApi 的 enforceApiAuth(req, res) 之后新增 GET /api/version，走既有跨站与鉴权检查，返回 JSON { build, commit, version, startedAt, node }。",
+        "public/index.html：在顶栏 .market-meta 内新增 <span id=\"app-build-version\" class=\"build-version-tag mono hidden\" aria-label=\"构建版本\"></span>。",
+        "public/styles.css：.market-meta 补充 flex-wrap: wrap；末尾补充 .build-version-tag 低调小字/弱色/mono/悬停提亮样式，适配深色布局且不破坏结构。",
+        "public/app.js：新增 formatVersionStartedAt 与 fetchBuildVersion，在 init() 中非阻塞调用 GET /api/version，成功展示 \"build <build>\" 并设置 title 多行详情（构建标识、Commit、Package Version、启动时间、Node 版本）；使用 textContent/title 防 XSS；失败或非 200 静默隐藏不报错、不阻塞。"
+      ],
+      "not_changed": [
+        "未引入 shell/child_process git 调用",
+        "未绕过 enforceApiAuth 跨站/鉴权检查",
+        "未修改 package.json 或其他无关模块",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "test_cases": [
+        {
+          "name": "有 git 环境 GET /api/version",
+          "input": "GET /api/version（loopback，基于 c9f9958 分支）",
+          "expected": "200 JSON，含 build('c9f9958 · YYYY-MM-DD HH:mm')、commit='c9f9958'、version='1.0.0'、startedAt(ISO)、node(process.version)",
+          "executed": false
+        },
+        {
+          "name": "无 git 环境降级",
+          "input": "临时移走/无 .git 目录启动服务并请求 GET /api/version",
+          "expected": "200 JSON，commit=null，build='v1.0.0 · YYYY-MM-DD HH:mm'，服务正常启动不报错",
+          "executed": false
+        },
+        {
+          "name": "跨站检查不绕过",
+          "input": "GET /api/version 携带 Sec-Fetch-Site: cross-site 或非 loopback Origin",
+          "expected": "与其它 /api GET 一致返回 403",
+          "executed": false
+        },
+        {
+          "name": "前端显示与悬停详情/失败降级",
+          "input": "浏览器加载首页并悬停 #app-build-version；模拟 /api/version 返回 500 或断网",
+          "expected": "正常时顶栏低调 mono 显示 build 号，title 含 commit/version/启动时间/Node；失败时隐藏无报错、页面加载不阻塞，深色布局无错位",
+          "executed": false
+        }
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell/terminal 命令（未执行 node --check、接口实测或无头浏览器截图），未 commit/push。待劳拉执行语法检查、接口实测和无头浏览器验收。"
+    },
     {
       "id": "monitoring-linkage-data-fix",
       "title": "修复全球联动信号条全 no_data（新浪/Yahoo/腾讯补映射/KS11/last-good，未运行 shell）",
