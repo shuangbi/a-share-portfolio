@@ -158,6 +158,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     backtestPanel: document.getElementById('screener-backtest-panel'),
     backtestTitle: document.getElementById('backtest-title'),
     backtestMeta: document.getElementById('backtest-meta'),
+    backtestDisclosure: document.getElementById('backtest-disclosure'),
     backtestCards: document.getElementById('backtest-horizon-cards'),
     backtestTbody: document.getElementById('backtest-trades-tbody'),
     btnCloseBacktest: document.getElementById('btn-close-backtest'),
@@ -1232,6 +1233,42 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     els.backtestPanel.classList.remove('hidden');
     els.backtestTitle.textContent = `历史回测：${bt.screenerName || '—'}`;
     els.backtestMeta.textContent = `样本 ${bt.stocksTested ?? '—'} 只 × ${bt.barsPerStock ?? '—'} 根K线 · 扣双边费用 ${bt.roundTripCostPct ?? '—'}% · 数据源 ${bt.universeSource || '—'}`;
+
+    if (els.backtestDisclosure) {
+      const disclosures = Array.isArray(bt.biasDisclosure) ? bt.biasDisclosure.filter(Boolean) : [];
+      const integ = bt.integrity && typeof bt.integrity === 'object' ? bt.integrity : null;
+      const integChips = [];
+      if (integ) {
+        if (integ.dailyConditionCutoff) {
+          integChips.push(`日线截断: ${integ.dailyConditionCutoff === 'lt_bar_date' ? '< barDate (前一交易日)' : '<= barDate (含当日)'}`);
+        }
+        if (typeof integ.rs10Applied === 'boolean') {
+          integChips.push(`RS10: ${integ.rs10Applied ? '已启用' : '未启用'}`);
+        }
+        if (integ.amountBasis) {
+          integChips.push(`成交额: ${integ.amountBasis === 'intraday_cumulative_bar_amount' ? '当日累计' : '日K成交额'}`);
+        }
+        if (isFiniteNum(integ.candidateCount) || isFiniteNum(integ.stocksTested)) {
+          integChips.push(`候选/实测: ${integ.candidateCount ?? '—'}/${integ.stocksTested ?? '—'}`);
+        }
+        if (isFiniteNum(integ.dataUnavailableBars) && Number(integ.dataUnavailableBars) > 0) {
+          integChips.push(`缺数排除: ${integ.dataUnavailableBars}根`);
+        }
+      }
+      if (disclosures.length === 0 && integChips.length === 0) {
+        els.backtestDisclosure.classList.add('hidden');
+        els.backtestDisclosure.innerHTML = '';
+      } else {
+        const chipHtml = integChips.length > 0
+          ? `<div class="mono" style="margin-bottom:4px;">${integChips.map(c => `<span class="scr-tag" style="margin-right:4px;">${esc(c)}</span>`).join('')}</div>`
+          : '';
+        const listHtml = disclosures.length > 0
+          ? `<ul style="margin:0;padding-left:16px;">${disclosures.map(d => `<li>${esc(d)}</li>`).join('')}</ul>`
+          : '';
+        els.backtestDisclosure.innerHTML = chipHtml + listHtml;
+        els.backtestDisclosure.classList.remove('hidden');
+      }
+    }
 
     const cards = [3, 5, 10].map(h => {
       const s = bt.horizons?.[h];

@@ -1,18 +1,38 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T17:32:00+08:00",
+  "updated_at": "2027-01-02T20:50:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成 #43 多周期共振矩阵：15分/60分/日/周（未运行 shell，待劳拉验收）",
-      "bubble": "分支 gemini/interface-multi-timeframe-matrix 已就绪，未运行 shell，待劳拉验收",
-      "progress_note": "完成 #43（分支 gemini/interface-multi-timeframe-matrix，基线 9ca45ed）：1) 新增 multiTimeframeEngine.js（纯函数 computeTimeframeState/aggregateDailyToWeekly/summarizeMatrix/createMatrixCache/buildMultiTimeframeMatrix，导出 MTF_TIMEFRAMES/MTF_DISCLAIMER，只拉 15/60/101 三周期、周线按 ISO 周本地聚合、sim 转 no_data、TTL120s+50只LRU+in-flight去重）；2) server.js 新增 import、单例缓存与 GET /api/stock/multi-timeframe?symbol=；3) public/index.html + public/screenerDigest.js + public/styles.css 新增 #screener-mtf-matrix 共振 Top10 chip 列表，渲染零请求、点击按需展开单只四周期简表、前端 Map 缓存复用；4) 新增 tests/multiTimeframe.test.js（node:test 全 mock）。未运行 shell/未 commit/push，待劳拉验收。",
+      "status": "已完成 #45【批D】回测可信度：B09/I37（未运行 shell，待劳拉验收）",
+      "bubble": "分支 gemini/analytics-backtest-integrity 已就绪，未运行 shell，待劳拉验收",
+      "progress_note": "完成 #45（分支 gemini/analytics-backtest-integrity，基线 fecafa5）：1) backtestEngine.js 抽并导出纯函数 selectDailyBarsAsOf（非日线 < barDate、日线 <= barDate），补判 RS10（sh000001 整轮拉一次 240 根、sim/no_data/<11 根排除并计数），技术切片上限 201→240 且 Minervini 主周期拉 480 根/warmup 220，移除 quote.amount 冒充历史成交额（日线用 bar.amount，非日线用当日累计 amount，缺失/0 且设 minAmountYi 时排除并计数），非日线 changePct/prevClose 改前一交易日收盘（缺失且设涨跌幅条件排除并计数），响应新增 integrity 与 biasDisclosure；2) public/index.html + public/screenerDigest.js 在回测面板 meta 行下新增并渲染披露（动态文本经 esc()，旧响应无字段不渲染不报错，不改 styles.css）；3) 新增 tests/backtestIntegrity.test.js（node:test 全 mock 零网络，覆盖 7 组回归用例）。未运行 shell/未 commit/push，待劳拉验收。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-backtest-integrity",
+      "title": "【#45】【批D】回测可信度（审计 B09/I37，未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "branch": "gemini/analytics-backtest-integrity",
+      "changes": [
+        "backtestEngine.js：导出纯函数 selectDailyBarsAsOf(dailyBars, barDate, period)（非日线 < barDate 严格防未来，日线 <= barDate 并明示）；RS10 补判（criteria.minRs10Pct 已设时整轮拉一次 sh000001 日线 240 根，与个股 as-of 切片同口径计算 stockRet10-indexRet10，指数 sim/no_data/不足 11 根或个股不足 11 根时排除并计数）；Minervini 真模板可达（技术切片上限 201→240，pattern==='minervini_sepa' 拉 480 根/warmup 220，普通维持 240/60，barsPerStock 报实际拉取数）；成交额诚实化（删除 bar.amount>0?bar.amount:quote.amount；日线取当日 bar.amount，非日线预计算当日截至信号 bar 累计 amount；缺失/0 且设 minAmountYi 时排除并计数，未设传 0）；changePct 口径（非日线改前一交易日收盘并同步 prevClose，涨跌幅条件已设或需日线条件时拉日线，无昨收且设涨跌幅条件排除并计数，日线维持前一根 close）；响应新增 integrity（dailyConditionCutoff/rs10Applied/rs10Benchmark/rs10IndexAvailable/amountBasis/changePctBasis/barsPerStock/warmupBars/maxTechSlice/candidateCount/rawCandidateCount/stocksTested/dataUnavailableBars/excludedCounts）与 biasDisclosure（候选池幸存者偏差、退市/历史ST、40只上限、入场收盘/未含滑点/双边费用、5根冷却去重、分钟防未来/成交额/RS10/切片口径与数据缺失排除汇总）。",
+        "public/index.html + public/screenerDigest.js：在 #screener-backtest-panel meta 行下新增 #backtest-disclosure 容器（复用 muted 类，未改 styles.css）；renderBacktestPanel 渲染 integrity 标签与 biasDisclosure 列表，所有动态文本经 esc() 转义，旧响应无字段时隐藏不报错。",
+        "tests/backtestIntegrity.test.js（新增）：node:test + node:assert/strict 全 mock 零网络，覆盖 selectDailyBarsAsOf 纯函数、涨停回望未来函数拦截与前日触发、60日价格位置极端值防未来、RS10 达标/未达标/指数只拉一次/指数 sim 排除、成交额禁冒充 quote.amount 与分钟累计额达标触发、非日线 changePct 昨收口径与缺昨收排除、Minervini 拉 480/warmup 220/切片 221..240、披露字段与 rs10Applied 一致性。",
+        "status.json：更新吉尔状态并登记 #45（未改他人任务或 agent 状态）。"
+      ],
+      "not_changed": [
+        "未修改 screenerEngine.js、signalEngine.js、server.js、styles.css 及巡查/颜色相关文件（Alice 并行中）",
+        "未修改计分权重、阈值或费用口径（ROUND_TRIP_COST_PCT 维持 0.12%）",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm test/check、git commit/push），待劳拉验收。"
+    },
     {
       "id": "interface-feed-health-popover",
       "title": "【#44】修复顶栏数据源状态浮层透明看不清（未运行 shell）",
