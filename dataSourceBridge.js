@@ -1,13 +1,23 @@
-const fs = require('fs');
 const path = require('path');
 const {
   recordSourceSuccess,
   recordSourceFailure,
   createHttpError
 } = require('./datasourceDiagnostics');
+const {
+  DEFAULT_BACKUP_KEEP,
+  resolveDataDir,
+  isPlainObject,
+  atomicWriteJson,
+  readJsonSafe,
+  createCorruptDataError
+} = require('./dataSafety');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const CONFIG_FILE = path.join(DATA_DIR, 'datasource.json');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getConfigFile() {
+  return path.join(resolveDataDir(DEFAULT_DATA_DIR), 'datasource.json');
+}
 
 const VALID_PROVIDERS = ['tencent', 'sina', 'eastmoney'];
 const RECOMMENDED_QUOTE_ORDER = ['tencent', 'sina', 'eastmoney'];
@@ -140,10 +150,6 @@ function getDefaultConfig() {
   };
 }
 
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
 function mergeDatasourceConfig(raw) {
   const def = getDefaultConfig();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -176,22 +182,27 @@ function getDatasourceConfigIssues(cfg) {
 }
 
 function readDatasourceConfig() {
-  ensureDir();
-  if (!fs.existsSync(CONFIG_FILE)) {
+  const configFile = getConfigFile();
+  const res = readJsonSafe(configFile, {
+    validate: isPlainObject,
+    label: '数据源配置'
+  });
+  if (res.status === 'missing') {
     const def = getDefaultConfig();
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(def, null, 2), 'utf8');
+    atomicWriteJson(configFile, def, { backup: false });
     return def;
   }
-  try {
-    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    return mergeDatasourceConfig(raw);
-  } catch {
-    return getDefaultConfig();
+  if (!res.ok) {
+    throw createCorruptDataError('数据源配置文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: configFile
+    });
   }
+  return mergeDatasourceConfig(res.data);
 }
 
 function writeDatasourceConfig(patch) {
-  ensureDir();
+  const configFile = getConfigFile();
   const current = readDatasourceConfig();
   let nextAktoolsUrl = current.aktoolsUrl;
   let nextTdxSectorUrl = current.tdxSectorUrl;
@@ -223,7 +234,10 @@ function writeDatasourceConfig(patch) {
       ? String(patch.tushareToken).trim()
       : current.tushareToken
   };
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
+  atomicWriteJson(configFile, next, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
   return next;
 }
 

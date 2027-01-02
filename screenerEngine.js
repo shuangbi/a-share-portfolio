@@ -1,7 +1,14 @@
-const fs = require('fs');
 const path = require('path');
 const { BUILTIN_STOCKS, normalizeSymbol, getBoardInfo } = require('./aShareCatalog');
 const { detectRecentLimitUp, calcPriceRangePosition } = require('./signalEngine');
+const {
+  DEFAULT_BACKUP_KEEP,
+  resolveDataDir,
+  isPlainObject,
+  atomicWriteJson,
+  readJsonSafe,
+  createCorruptDataError
+} = require('./dataSafety');
 
 const PATTERN_INDICATOR_MAP = {
   three_red_soldiers: 'threeRedSoldiers',
@@ -14,9 +21,15 @@ const PATTERN_INDICATOR_MAP = {
 };
 
 const VALID_PATTERNS = ['any', ...Object.keys(PATTERN_INDICATOR_MAP)];
-const DATA_DIR = path.join(__dirname, 'data');
-const SCREENERS_FILE = path.join(DATA_DIR, 'screeners.json');
-const LAST_RESULT_FILE = path.join(DATA_DIR, 'last-screener-result.json');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getScreenersFile() {
+  return path.join(resolveDataDir(DEFAULT_DATA_DIR), 'screeners.json');
+}
+
+function getLastResultFile() {
+  return path.join(resolveDataDir(DEFAULT_DATA_DIR), 'last-screener-result.json');
+}
 
 function getDefaultScreeners() {
   const now = new Date().toISOString();
@@ -211,48 +224,48 @@ function getDefaultScreeners() {
   ];
 }
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
 function readScreeners() {
-  ensureDataDir();
-  if (!fs.existsSync(SCREENERS_FILE)) {
+  const screenersFile = getScreenersFile();
+  const res = readJsonSafe(screenersFile, {
+    validate: Array.isArray,
+    label: '选股器配置'
+  });
+  if (res.status === 'missing') {
     const defaults = getDefaultScreeners();
-    fs.writeFileSync(SCREENERS_FILE, JSON.stringify(defaults, null, 2), 'utf8');
+    atomicWriteJson(screenersFile, defaults, { backup: false });
     return defaults;
   }
-  try {
-    const raw = fs.readFileSync(SCREENERS_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : getDefaultScreeners();
-  } catch {
-    return getDefaultScreeners();
+  if (!res.ok) {
+    throw createCorruptDataError('选股器配置文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: screenersFile
+    });
   }
+  return res.data;
 }
 
 function writeScreeners(screeners) {
-  ensureDataDir();
-  fs.writeFileSync(SCREENERS_FILE, JSON.stringify(screeners, null, 2), 'utf8');
+  const screenersFile = getScreenersFile();
+  atomicWriteJson(screenersFile, screeners, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
 }
 
 function readLastScreenerResult() {
-  ensureDataDir();
-  if (!fs.existsSync(LAST_RESULT_FILE)) return null;
-  try {
-    const raw = fs.readFileSync(LAST_RESULT_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.results)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+  // 纯缓存（上次选股结果快照），损坏时已隔离并记日志，返回 null 避免阻断主流程
+  const lastResultFile = getLastResultFile();
+  const res = readJsonSafe(lastResultFile, {
+    validate: d => isPlainObject(d) && Array.isArray(d.results),
+    label: '上次选股结果缓存'
+  });
+  if (res.status !== 'ok') return null;
+  return res.data;
 }
 
 function writeLastScreenerResult(payload) {
-  ensureDataDir();
+  // 纯缓存（上次选股结果快照），仅原子写不做滚动备份
+  const lastResultFile = getLastResultFile();
   const data = {
     title: String(payload?.title || '选股结果'),
     metaText: String(payload?.metaText || ''),
@@ -260,7 +273,7 @@ function writeLastScreenerResult(payload) {
     results: Array.isArray(payload?.results) ? payload.results : [],
     savedAt: payload?.savedAt || new Date().toISOString()
   };
-  fs.writeFileSync(LAST_RESULT_FILE, JSON.stringify(data, null, 2), 'utf8');
+  atomicWriteJson(lastResultFile, data, { backup: false });
   return data;
 }
 

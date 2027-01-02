@@ -6,4 +6,7 @@ __pycache__/
 *.db
 *.sqlite*
 data/
+*.corrupt-*
+*.bak-*
+*.tmp*
 .env

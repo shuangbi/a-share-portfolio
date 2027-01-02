@@ -1,8 +1,31 @@
-const fs = require('fs');
 const path = require('path');
+const {
+  DEFAULT_BACKUP_KEEP,
+  DataSafetyError,
+  resolveDataDir,
+  isPlainObject,
+  backupFile,
+  atomicWriteJson,
+  readJsonSafe,
+  createCorruptDataError,
+  assertResetConfirmed
+} = require('./dataSafety');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const PORTFOLIO_FILE = path.join(DATA_DIR, 'portfolio.json');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getDataDir(options = {}) {
+  if (options && typeof options.dataDir === 'string' && options.dataDir.trim()) {
+    return path.resolve(options.dataDir.trim());
+  }
+  return resolveDataDir(DEFAULT_DATA_DIR);
+}
+
+function getPortfolioFile(options = {}) {
+  if (options && typeof options.filePath === 'string' && options.filePath.trim()) {
+    return path.resolve(options.filePath.trim());
+  }
+  return path.join(getDataDir(options), 'portfolio.json');
+}
 
 function getDefaultPortfolio() {
   const now = new Date().toISOString();
@@ -101,16 +124,39 @@ function getDefaultPortfolio() {
   };
 }
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function validatePortfolioShape(raw) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, reason: '持仓文件根节点必须为对象' };
   }
+  if (raw.portfolios !== undefined) {
+    if (!Array.isArray(raw.portfolios) || raw.portfolios.length === 0) {
+      return { ok: false, reason: 'portfolios 必须为非空数组' };
+    }
+    if (!raw.portfolios.every(p => isPlainObject(p))) {
+      return { ok: false, reason: 'portfolios 内每项必须为对象' };
+    }
+    return { ok: true };
+  }
+  // Compatible with legacy single-portfolio shape
+  if (!Array.isArray(raw.holdings)) {
+    return { ok: false, reason: '持仓文件缺少有效的 portfolios 或 holdings 数组' };
+  }
+  if (raw.trades !== undefined && !Array.isArray(raw.trades)) {
+    return { ok: false, reason: 'trades 字段必须为数组' };
+  }
+  return { ok: true };
 }
 
 function normalizeStoreShape(raw) {
   const now = new Date().toISOString();
-  if (!raw || typeof raw !== 'object') {
-    return getDefaultPortfolio();
+  const check = validatePortfolioShape(raw);
+  if (!check.ok) {
+    throw new DataSafetyError(`持仓数据结构非法：${check.reason}`, {
+      code: 'PORTFOLIO_DATA_CORRUPT',
+      statusCode: 500,
+      reason: check.reason,
+      dataCorrupt: true
+    });
   }
 
   let portfolios = Array.isArray(raw.portfolios) && raw.portfolios.length > 0
@@ -180,36 +226,44 @@ function buildPortfolioView(store) {
   };
 }
 
-function readRawStore() {
-  ensureDataDir();
-  if (!fs.existsSync(PORTFOLIO_FILE)) {
+function readRawStore(options = {}) {
+  const portfolioFile = getPortfolioFile(options);
+  const res = readJsonSafe(portfolioFile, {
+    validate: validatePortfolioShape,
+    label: '持仓数据'
+  });
+
+  if (res.status === 'missing') {
     const def = getDefaultPortfolio();
-    writeRawStore(def);
+    atomicWriteJson(portfolioFile, def, { backup: false });
     return def;
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(PORTFOLIO_FILE, 'utf8'));
-    return normalizeStoreShape(parsed);
-  } catch {
-    const def = getDefaultPortfolio();
-    writeRawStore(def);
-    return def;
+
+  if (!res.ok) {
+    throw createCorruptDataError('持仓数据文件', res, {
+      code: 'PORTFOLIO_DATA_CORRUPT',
+      filePath: portfolioFile,
+      extraNote: '绝不回退演示数据，请检查隔离文件、从备份手动恢复，或执行带 confirm:true 的重置'
+    });
   }
+
+  return normalizeStoreShape(res.data);
 }
 
-function writeRawStore(store) {
-  ensureDataDir();
-  const tmpFile = `${PORTFOLIO_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
-  fs.renameSync(tmpFile, PORTFOLIO_FILE);
+function writeRawStore(store, options = {}) {
+  const portfolioFile = getPortfolioFile(options);
+  atomicWriteJson(portfolioFile, store, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
 }
 
-function readPortfolio() {
-  return buildPortfolioView(readRawStore());
+function readPortfolio(options = {}) {
+  return buildPortfolioView(readRawStore(options));
 }
 
-function writePortfolio(payload) {
-  const store = readRawStore();
+function writePortfolio(payload, options = {}) {
+  const store = readRawStore(options);
   const targetId = payload.activePortfolioId && store.portfolios.some(p => p.id === payload.activePortfolioId)
     ? payload.activePortfolioId
     : store.activePortfolioId;
@@ -234,26 +288,36 @@ function writePortfolio(payload) {
   }
   if (Array.isArray(payload.alertHistory)) store.alertHistory = payload.alertHistory;
 
-  writeRawStore(store);
+  writeRawStore(store, options);
   return buildPortfolioView(store);
 }
 
-function resetPortfolio() {
+function resetPortfolioWithBackup(options = {}) {
+  assertResetConfirmed(options, '持仓组合');
+  const portfolioFile = getPortfolioFile(options);
+  const backupRes = backupFile(portfolioFile, { maxBackups: DEFAULT_BACKUP_KEEP });
   const def = getDefaultPortfolio();
-  writeRawStore(def);
-  return buildPortfolioView(def);
+  atomicWriteJson(portfolioFile, def, { backup: false });
+  return {
+    portfolio: buildPortfolioView(def),
+    backupPath: backupRes?.backupPath || null
+  };
 }
 
-function listPortfolios() {
-  const store = readRawStore();
+function resetPortfolio(options = {}) {
+  return resetPortfolioWithBackup(options).portfolio;
+}
+
+function listPortfolios(options = {}) {
+  const store = readRawStore(options);
   return {
     activePortfolioId: store.activePortfolioId,
     portfolios: store.portfolios
   };
 }
 
-function createPortfolio({ name, cash = 100000 }) {
-  const store = readRawStore();
+function createPortfolio({ name, cash = 100000 }, options = {}) {
+  const store = readRawStore(options);
   const now = new Date().toISOString();
   const cleanName = String(name || '').trim().slice(0, 40) || `组合 ${store.portfolios.length + 1}`;
   const id = `pf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
@@ -268,33 +332,33 @@ function createPortfolio({ name, cash = 100000 }) {
   };
   store.portfolios.push(item);
   store.activePortfolioId = id;
-  writeRawStore(store);
+  writeRawStore(store, options);
   return buildPortfolioView(store);
 }
 
-function renamePortfolio(id, name) {
-  const store = readRawStore();
+function renamePortfolio(id, name, options = {}) {
+  const store = readRawStore(options);
   const pf = store.portfolios.find(p => p.id === id);
   if (!pf) return null;
   const cleanName = String(name || '').trim().slice(0, 40);
   if (cleanName) {
     pf.name = cleanName;
     pf.updatedAt = new Date().toISOString();
-    writeRawStore(store);
+    writeRawStore(store, options);
   }
   return buildPortfolioView(store);
 }
 
-function activatePortfolio(id) {
-  const store = readRawStore();
+function activatePortfolio(id, options = {}) {
+  const store = readRawStore(options);
   if (!store.portfolios.some(p => p.id === id)) return null;
   store.activePortfolioId = id;
-  writeRawStore(store);
+  writeRawStore(store, options);
   return buildPortfolioView(store);
 }
 
-function deletePortfolio(id) {
-  const store = readRawStore();
+function deletePortfolio(id, options = {}) {
+  const store = readRawStore(options);
   if (store.portfolios.length <= 1) {
     return { error: '至少保留一个投资组合' };
   }
@@ -304,15 +368,20 @@ function deletePortfolio(id) {
   if (store.activePortfolioId === id) {
     store.activePortfolioId = next[0].id;
   }
-  writeRawStore(store);
+  writeRawStore(store, options);
   return { view: buildPortfolioView(store) };
 }
 
 module.exports = {
+  getDataDir,
+  getPortfolioFile,
+  validatePortfolioShape,
   getDefaultPortfolio,
+  readRawStore,
   readPortfolio,
   writePortfolio,
   resetPortfolio,
+  resetPortfolioWithBackup,
   listPortfolios,
   createPortfolio,
   renamePortfolio,

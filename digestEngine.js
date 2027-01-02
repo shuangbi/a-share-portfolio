@@ -5,10 +5,29 @@ const { readScreeners, runScreener } = require('./screenerEngine');
 const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
 const { buildLinkageBrief, getMacroState } = require('./macroMonitor');
 const { getTopAiHeadlines, sanitizeHttpUrl } = require('./aihotMonitor');
+const {
+  DEFAULT_BACKUP_KEEP,
+  resolveDataDir,
+  isPlainObject,
+  atomicWriteJson,
+  atomicWriteText,
+  readJsonSafe,
+  createCorruptDataError
+} = require('./dataSafety');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const REPORTS_DIR = path.join(DATA_DIR, 'reports');
-const DIGEST_CONFIG_FILE = path.join(DATA_DIR, 'digest-config.json');
+const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
+
+function getDataDir() {
+  return resolveDataDir(DEFAULT_DATA_DIR);
+}
+
+function getReportsDir() {
+  return path.join(getDataDir(), 'reports');
+}
+
+function getDigestConfigFile() {
+  return path.join(getDataDir(), 'digest-config.json');
+}
 
 const INDEX_SYMBOLS = ['sh000001', 'sz399001', 'sz399006', 'sh000688'];
 
@@ -26,33 +45,45 @@ function getDefaultDigestConfig() {
 }
 
 function ensureDirs() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(REPORTS_DIR)) fs.mkdirSync(REPORTS_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const reportsDir = getReportsDir();
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+  if (!fs.existsSync(reportsDir)) fs.mkdirSync(reportsDir, { recursive: true });
 }
 
 function readDigestConfig() {
   ensureDirs();
-  if (!fs.existsSync(DIGEST_CONFIG_FILE)) {
+  const configFile = getDigestConfigFile();
+  const res = readJsonSafe(configFile, {
+    validate: isPlainObject,
+    label: '简报配置'
+  });
+  if (res.status === 'missing') {
     const def = getDefaultDigestConfig();
-    fs.writeFileSync(DIGEST_CONFIG_FILE, JSON.stringify(def, null, 2), 'utf8');
+    atomicWriteJson(configFile, def, { backup: false });
     return def;
   }
-  try {
-    const raw = fs.readFileSync(DIGEST_CONFIG_FILE, 'utf8');
-    return { ...getDefaultDigestConfig(), ...JSON.parse(raw) };
-  } catch {
-    return getDefaultDigestConfig();
+  if (!res.ok) {
+    throw createCorruptDataError('简报配置文件', res, {
+      code: 'DATA_FILE_CORRUPT',
+      filePath: configFile
+    });
   }
+  return { ...getDefaultDigestConfig(), ...res.data };
 }
 
 function writeDigestConfig(cfg) {
   ensureDirs();
+  const configFile = getDigestConfigFile();
   const current = readDigestConfig();
   const merged = { ...current, ...cfg };
   if (merged.showTotalMarketValue !== undefined) {
     merged.showTotalMarketValue = Boolean(merged.showTotalMarketValue);
   }
-  fs.writeFileSync(DIGEST_CONFIG_FILE, JSON.stringify(merged, null, 2), 'utf8');
+  atomicWriteJson(configFile, merged, {
+    backup: true,
+    maxBackups: DEFAULT_BACKUP_KEEP
+  });
   return merged;
 }
 
@@ -809,11 +840,12 @@ async function generateDailyDigest(deps, trigger = 'manual') {
   report.markdown = buildDigestMarkdown(report);
   report.delivery = await sendDigestWebhook(config, report);
 
-  // Persist JSON & Markdown
-  const jsonPath = path.join(REPORTS_DIR, `${bj.dateStr}.json`);
-  const mdPath = path.join(REPORTS_DIR, `${bj.dateStr}.md`);
-  fs.writeFileSync(jsonPath, JSON.stringify(report, null, 2), 'utf8');
-  fs.writeFileSync(mdPath, report.markdown, 'utf8');
+  // Persist JSON & Markdown（按日期命名的历史简报归档，仅原子写不做滚动备份）
+  const reportsDir = getReportsDir();
+  const jsonPath = path.join(reportsDir, `${bj.dateStr}.json`);
+  const mdPath = path.join(reportsDir, `${bj.dateStr}.md`);
+  atomicWriteJson(jsonPath, report, { backup: false });
+  atomicWriteText(mdPath, report.markdown, { backup: false });
 
   writeDigestConfig({
     ...config,
@@ -826,14 +858,15 @@ async function generateDailyDigest(deps, trigger = 'manual') {
 
 function listDigestReports() {
   ensureDirs();
-  const files = fs.readdirSync(REPORTS_DIR)
+  const reportsDir = getReportsDir();
+  const files = fs.readdirSync(reportsDir)
     .filter(f => f.endsWith('.json'))
     .sort()
     .reverse();
 
   return files.slice(0, 30).map(f => {
     try {
-      const data = JSON.parse(fs.readFileSync(path.join(REPORTS_DIR, f), 'utf8'));
+      const data = JSON.parse(fs.readFileSync(path.join(reportsDir, f), 'utf8'));
       return {
         id: data.id || f.replace('.json', ''),
         date: data.date || f.replace('.json', ''),
@@ -858,7 +891,7 @@ function readDigestReport(dateId) {
   ensureDirs();
   const safeId = String(dateId || '').replace(/[^0-9-]/g, '');
   if (!safeId) return null;
-  const filePath = path.join(REPORTS_DIR, `${safeId}.json`);
+  const filePath = path.join(getReportsDir(), `${safeId}.json`);
   if (!fs.existsSync(filePath)) return null;
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
@@ -867,8 +900,15 @@ function startDigestScheduler(deps) {
   let running = false;
   const tick = async () => {
     if (running) return;
-    const cfg = readDigestConfig();
-    const bj = getBeijingTimeParts();
+    let cfg;
+    let bj;
+    try {
+      cfg = readDigestConfig();
+      bj = getBeijingTimeParts();
+    } catch (err) {
+      console.error('[DigestScheduler] Failed to read digest config:', err?.message || err);
+      return;
+    }
     if (!shouldAutoRunDigest(cfg, bj)) return;
 
     running = true;

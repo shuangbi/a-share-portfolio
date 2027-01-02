@@ -528,20 +528,82 @@ let editHoldingSearchSeq = 0;
 let editHoldingPreviewSeq = 0;
 let overlaySearchSeq = 0;
 
+function renderPortfolioErrorBanner() {
+  const banner = document.getElementById('portfolio-error-banner');
+  if (!banner) return;
+  const info = state.portfolioError;
+  if (!info) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+
+  const title = info.dataCorrupt
+    ? '持仓数据文件已损坏（已隔离，未回退演示数据）'
+    : '持仓数据加载失败（已阻止覆盖写入）';
+  const metaParts = [];
+  if (info.quarantinedPath) metaParts.push(`已隔离文件：${info.quarantinedPath}`);
+  if (info.latestBackup) metaParts.push(`最近可用备份：${info.latestBackup}`);
+  else if (info.dataCorrupt) metaParts.push('最近可用备份：暂无');
+
+  banner.innerHTML = `
+    <div class="data-error-banner-body">
+      <div class="data-error-banner-title">⚠️ ${esc(title)}</div>
+      <div class="data-error-banner-detail">${esc(info.message || '无法读取持仓数据')}</div>
+      ${metaParts.length ? `<div class="data-error-banner-meta mono">${metaParts.map(m => esc(m)).join('<br />')}</div>` : ''}
+    </div>
+    <div class="btn-row" style="flex-shrink:0;">
+      <button type="button" id="btn-portfolio-error-retry" class="btn btn-ghost btn-xs">重试加载</button>
+    </div>
+  `;
+  banner.classList.remove('hidden');
+  banner.querySelector('#btn-portfolio-error-retry')?.addEventListener('click', async () => {
+    try {
+      await loadPortfolio();
+      await ensureKlinesForWatchlist();
+      await fetchQuotes();
+      renderAll();
+      showToast('已恢复', '持仓数据加载成功');
+    } catch (err) {
+      showToast('仍无法加载', err?.message || '请检查持仓数据文件或备份', true);
+    }
+  });
+}
+
 async function loadPortfolio() {
   const res = await fetch('/api/portfolio');
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.code = data?.code || null;
+    err.quarantinedPath = data?.quarantinedPath || null;
+    err.latestBackup = data?.latestBackup || null;
+    err.dataCorrupt = Boolean(data?.dataCorrupt);
+    state.portfolioLoadFailed = true;
+    state.portfolioError = {
+      message: err.message,
+      code: err.code,
+      quarantinedPath: err.quarantinedPath,
+      latestBackup: err.latestBackup,
+      dataCorrupt: err.dataCorrupt
+    };
+    renderPortfolioErrorBanner();
+    throw err;
   }
   if (!data || typeof data !== 'object') {
-    throw new Error('组合数据格式异常');
+    const err = new Error('组合数据格式异常');
+    state.portfolioLoadFailed = true;
+    state.portfolioError = { message: err.message, dataCorrupt: false };
+    renderPortfolioErrorBanner();
+    throw err;
   }
   state.portfolio = {
     ...state.portfolio,
     ...data
   };
   state.portfolioLoadFailed = false;
+  state.portfolioError = null;
+  renderPortfolioErrorBanner();
   return true;
 }
 
@@ -3337,17 +3399,27 @@ function bindEvents() {
   });
 
   document.getElementById('btn-reset-demo').addEventListener('click', async () => {
+    if (!window.confirm('确认要恢复为默认 A 股示例组合吗？\n当前持仓数据将先自动备份至 .bak-* 文件，确认继续？')) {
+      return;
+    }
     try {
-      const res = await fetch('/api/portfolio/reset', { method: 'POST' });
+      const res = await fetch('/api/portfolio/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true })
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.portfolio) {
         return showToast('重置失败', data.error || `HTTP ${res.status}`, true);
       }
       state.portfolio = data.portfolio;
       state.portfolioLoadFailed = false;
+      state.portfolioError = null;
+      renderPortfolioErrorBanner();
       await ensureKlinesForWatchlist();
       await fetchQuotes();
-      showToast('已重置', '已恢复为默认 A 股示例组合');
+      const backupNote = data.backupPath ? `（已备份至 ${data.backupPath}）` : '';
+      showToast('已重置', `已恢复为默认 A 股示例组合${backupNote}`);
     } catch (err) {
       showToast('重置失败', err?.message || '请求异常', true);
     }
@@ -5102,6 +5174,14 @@ async function init() {
   } catch (err) {
     console.error('Failed to load portfolio:', err);
     state.portfolioLoadFailed = true;
+    state.portfolioError = state.portfolioError || {
+      message: err?.message || '无法连接 /api/portfolio',
+      code: err?.code || null,
+      quarantinedPath: err?.quarantinedPath || null,
+      latestBackup: err?.latestBackup || null,
+      dataCorrupt: Boolean(err?.dataCorrupt)
+    };
+    renderPortfolioErrorBanner();
     showToast('组合加载失败', `${err?.message || '无法连接 /api/portfolio'}；其余模块已继续加载，暂已阻止覆盖保存`, true);
     window.__updateFeedHealth?.('portfolio', {
       label: '持仓组合',
