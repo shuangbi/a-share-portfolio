@@ -95,7 +95,8 @@ const {
   resolveStockSector,
   fetchSectorHeatmap,
   fetchSectorIntraday,
-  fetchSectorStocks
+  fetchSectorStocks,
+  fetchMarketBreadthSnapshot
 } = require('./sectorEngine');
 const {
   analyzePortfolioRisk,
@@ -118,6 +119,7 @@ function toPinyinInitials(str) {
   return out;
 }
 const { fetchLimitUpLadder } = require('./limitUpEngine');
+const { buildRegimeThermometer } = require('./regimeEngine');
 const {
   readStrategyConfig,
   writeStrategyConfig,
@@ -2213,6 +2215,18 @@ async function fetchAllAShareMedian(mode = 'auto') {
       return sendJson(res, 200, data);
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  if (pathname === '/api/market/regime' && req.method === 'GET') {
+    try {
+      const data = await buildRegimeThermometer({
+        fetchBreadth: fetchMarketBreadthSnapshot,
+        fetchLimitUp: () => fetchLimitUpLadder()
+      });
+      return sendJson(res, 200, data);
+    } catch (err) {
+      return sendApiError(res, err, 500);
     }
   }
 

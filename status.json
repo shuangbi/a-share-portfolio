@@ -14,6 +14,28 @@
   ],
   "tasks": [
     {
+      "id": "monitoring-regime-thermometer",
+      "title": "【#41】市场环境 Regime 温度计：主升 / 震荡 / 冰点",
+      "status": "done",
+      "assignee": "alice",
+      "workstream": "monitoring",
+      "branch": "alice/monitoring-regime-thermometer",
+      "changes": [
+        "regimeEngine.js（新增）：导出 REGIME_WEIGHTS({breadth:0.5,limit:0.3,zb:0.2})、REGIME_THRESHOLDS({strong:65,range:35,limitScaleCap:60})、REGIME_DISCLAIMER 及纯函数 computeRegimeThermometer/buildRegimeThermometer；广度50%(up/(up+down)*100)、涨跌停30%(zt东财精确/dt广度≥9.8%近似披露，limitScore=0.6*ratio+0.4*min(zt/60,1)*100)、炸板20%(100-zbRate，zt+zb=0 或越界/非有限缺失)；缺项重归一并明示 missing；广度缺失或有效项<2 时 status='no_data' 且 temperature/regime/label 为 null；恰 65.0 主升、恰 35.0 震荡；只提示不改仓位/阈值/权重/排序，容忍畸形字段不抛错；buildRegimeThermometer 注入 fetchBreadth/fetchLimitUp/now，单源失败隔离、缺 deps 不联网。",
+        "limitUpEngine.js：抽出并导出纯函数 buildLimitUpPayload 与 classifySentiment；两池均取不到且无缓存时返回 source:'no_data'、summary 全计数 null、tiers/zbStocks 空数组、sentimentLevel:'no_data'（不写入 20s 缓存）；单池缺失时对应计数与 zbRate 为 null 并标 missingPools；两池真零（zt+zb=0）时 zbRate 为 null、sentimentLabel='暂无涨停'；保留既有正常与缓存路径。",
+        "public/limitUpView.js：兼容 no_data 与 missingPools——meta 明示缺失、KPI 显示 — 不显示 0、情绪徽标显示「数据缺失」（复用 sentiment-insufficient 样式）、空态与 feedHealth 同步区分缺失与真零。",
+        "server.js：从 sectorEngine 补导 fetchMarketBreadthSnapshot、引入 buildRegimeThermometer，在 /api/market/limit-up 后新增 GET /api/market/regime（错误走 sendApiError，no_data 返回 200）。",
+        "public/index.html + public/regimeThermometer.js + public/app.js + public/styles.css：在首页 #linkage-signal-bar 后新增 #regime-thermometer-bar、在 #tab-screeners 顶部新增 #regime-thermometer-bar-screener；regimeThermometer.js 一次拉取 /api/market/regime 同时渲染两处，no_data/加载失败两处明示不隐藏不显示 0，全部动态文本走 esc()；styles.css 末尾追加 .sentiment-badge.sentiment-insufficient 与 .regime-* 最小样式（兼容 scheme-cn/scheme-intl 与窄屏换行）。",
+        "tests/regimeThermometer.test.js（新增）：node:test + node:assert/strict 全 mock，覆盖导出常量、三锚点手算（主升精确 77.1，注记简报口算 77.0 差异；冰点 21.2；震荡 57.6）、恰 65.0/64.9/35.0/34.9 边界、广度缺失/仅广度有效 no_data、缺炸板重归一、zt+dt=0 与 zt+zb=0、zbRate 畸形越界、breadth 畸形不抛错、build 注入 fake deps、limitUpEngine no_data/单池缺失/真零/正常路径。",
+        "status.json：新增 #41 reviewing 条目（assignee: alice），未改动他人任务。"
+      ],
+      "not_changed": [
+        "未修改选股权重/评分/排序、告警阈值、仓位逻辑、因子归因/行业聚合/AlphaBeta、联动简报口径与其它页面",
+        "未改动 gemini 的 agent 状态与任何他人任务"
+      ],
+      "verification_note": "劳拉 review Approve：npm run check 51文件通过；npm test 131/131（新增10）；手算锚点 主升77.1/冰点21.2/震荡57.6；无头 port3465 label regime 12视图 pageerror=0 console=0 failed=0，首页+选股页温度条真实渲染（VM广度样本缺失=>no_data明示，与API一致，zt77/zbRate18.9真实）。仅提示，不自动改阈值/仓位。"
+    },
+    {
       "id": "analytics-alpha-beta-rs",
       "title": "【#40】个股 Alpha vs 板块 Beta 拆解 + RS 斜率（未运行 shell）",
       "status": "reviewing",
@@ -279,10 +301,30 @@
         "未运行任何 shell/terminal 命令、未 commit/push"
       ],
       "test_cases": [
-        { "name": "新浪 hf/fx/DINIW 解析", "input": "hf_CHA50CFD/hf_NQ/hf_HG/hf_GC/hf_BTC、fx_susdcnh 实测样例、DINIW 实测样例", "expected": "正确提取 price/prevClose/change/changePct 与 source='sina'；缺失/无效价拒收或保持 changePct=null", "executed": false },
-        { "name": "last-good 填充与 stale 不告警", "input": "applyLastGoodFallback + evaluateMacroQuoteTriggers(stale:true)", "expected": "no_data 填充 stale:true + staleSince 并保留原 source；实时价不覆盖；sim 快照拒收；stale 报价不触发告警", "executed": false },
-        { "name": "buildLinkageBrief stale 计票与全缺失文案", "input": "含 2 项 stale 报价 + 全 no_data 报价", "expected": "stale 资产计入有效与投票、staleCount=2、reasons 标休市/源故障前最后价；全缺失说明数据源故障", "executed": false },
-        { "name": "KS11 默认存在与一次性补齐防复活", "input": "DEFAULT_MACRO_ASSETS + mergeMacroConfigWithDefaults", "expected": "默认含 KS11(100.KS11)；旧配置无 linkageKs11Seeded 时补齐；标记 true 后删除不复活", "executed": false }
+        {
+          "name": "新浪 hf/fx/DINIW 解析",
+          "input": "hf_CHA50CFD/hf_NQ/hf_HG/hf_GC/hf_BTC、fx_susdcnh 实测样例、DINIW 实测样例",
+          "expected": "正确提取 price/prevClose/change/changePct 与 source='sina'；缺失/无效价拒收或保持 changePct=null",
+          "executed": false
+        },
+        {
+          "name": "last-good 填充与 stale 不告警",
+          "input": "applyLastGoodFallback + evaluateMacroQuoteTriggers(stale:true)",
+          "expected": "no_data 填充 stale:true + staleSince 并保留原 source；实时价不覆盖；sim 快照拒收；stale 报价不触发告警",
+          "executed": false
+        },
+        {
+          "name": "buildLinkageBrief stale 计票与全缺失文案",
+          "input": "含 2 项 stale 报价 + 全 no_data 报价",
+          "expected": "stale 资产计入有效与投票、staleCount=2、reasons 标休市/源故障前最后价；全缺失说明数据源故障",
+          "executed": false
+        },
+        {
+          "name": "KS11 默认存在与一次性补齐防复活",
+          "input": "DEFAULT_MACRO_ASSETS + mergeMacroConfigWithDefaults",
+          "expected": "默认含 KS11(100.KS11)；旧配置无 linkageKs11Seeded 时补齐；标记 true 后删除不复活",
+          "executed": false
+        }
       ],
       "verification_note": "严格遵守禁令未运行任何 shell/terminal 命令（未执行 node --check 或 node --test），未 commit/push。语法检查与单元测试待劳拉执行。"
     },
@@ -307,13 +349,48 @@
         "未运行任何 shell 命令、未 commit/push"
       ],
       "test_cases": [
-        { "name": "CORE_LINKAGE_IDS 与配置兼容", "input": "DEFAULT_MACRO_CONFIG / mergeMacroConfigWithDefaults(旧配置 & linkageConfirmEnabled:false)", "expected": "CORE_LINKAGE_IDS 含 8 核心资产(KS11)；旧配置缺省 linkageConfirmEnabled=true；显式 false 保持 false", "executed": false },
-        { "name": "方向归一化（USDCNH上行+CN00Y下行=同向cold）", "input": "riskDirection 各资产 + recent=[USDCNH up -5m], new=CN00Y down", "expected": "USDCNH/DXY/US10Y 上行='cold'、下行='warm'，其余相反；KOSPI 归一化为 KS11；组合返回 confirmed:true, direction:'cold', combo:['CN00Y','USDCNH']", "executed": false },
-        { "name": "同向2资产确认", "input": "recent=[CN00Y up -10m], new=HSTECH up", "expected": "confirmed:true, direction:'warm', combo:['CN00Y','HSTECH']，reason 含两资产名", "executed": false },
-        { "name": "反向不确认", "input": "CN00Y up + HSTECH down；CN00Y up + USDCNH up", "expected": "均返回 confirmed:false, direction:'cold', combo 仅含新资产", "executed": false },
-        { "name": "单资产/同资产重复/超15m不确认", "input": "单事件；CN00Y spike_15m+daily_move 同向；HSTECH -15m01s + CN00Y 0", "expected": "均返回 confirmed:false, direction:'warm', combo:['CN00Y']", "executed": false },
-        { "name": "BTC/非核心/breaking_news 排除", "input": "BTC+CN00Y；CN00Y+BTC；CL00Y+CN00Y；CN00Y+NEWS(breaking_news)", "expected": "全部 confirmed:false，BTC/CL00Y/NEWS 均不计入 combo", "executed": false },
-        { "name": "60m冷却内不重复", "input": "options.lastComboAt 注入 -30m(对象)、-59m59s(Map)、-60m(对象)", "expected": "前两次 confirmed:false 且 reason 含冷却；满 60m 时 confirmed:true", "executed": false }
+        {
+          "name": "CORE_LINKAGE_IDS 与配置兼容",
+          "input": "DEFAULT_MACRO_CONFIG / mergeMacroConfigWithDefaults(旧配置 & linkageConfirmEnabled:false)",
+          "expected": "CORE_LINKAGE_IDS 含 8 核心资产(KS11)；旧配置缺省 linkageConfirmEnabled=true；显式 false 保持 false",
+          "executed": false
+        },
+        {
+          "name": "方向归一化（USDCNH上行+CN00Y下行=同向cold）",
+          "input": "riskDirection 各资产 + recent=[USDCNH up -5m], new=CN00Y down",
+          "expected": "USDCNH/DXY/US10Y 上行='cold'、下行='warm'，其余相反；KOSPI 归一化为 KS11；组合返回 confirmed:true, direction:'cold', combo:['CN00Y','USDCNH']",
+          "executed": false
+        },
+        {
+          "name": "同向2资产确认",
+          "input": "recent=[CN00Y up -10m], new=HSTECH up",
+          "expected": "confirmed:true, direction:'warm', combo:['CN00Y','HSTECH']，reason 含两资产名",
+          "executed": false
+        },
+        {
+          "name": "反向不确认",
+          "input": "CN00Y up + HSTECH down；CN00Y up + USDCNH up",
+          "expected": "均返回 confirmed:false, direction:'cold', combo 仅含新资产",
+          "executed": false
+        },
+        {
+          "name": "单资产/同资产重复/超15m不确认",
+          "input": "单事件；CN00Y spike_15m+daily_move 同向；HSTECH -15m01s + CN00Y 0",
+          "expected": "均返回 confirmed:false, direction:'warm', combo:['CN00Y']",
+          "executed": false
+        },
+        {
+          "name": "BTC/非核心/breaking_news 排除",
+          "input": "BTC+CN00Y；CN00Y+BTC；CL00Y+CN00Y；CN00Y+NEWS(breaking_news)",
+          "expected": "全部 confirmed:false，BTC/CL00Y/NEWS 均不计入 combo",
+          "executed": false
+        },
+        {
+          "name": "60m冷却内不重复",
+          "input": "options.lastComboAt 注入 -30m(对象)、-59m59s(Map)、-60m(对象)",
+          "expected": "前两次 confirmed:false 且 reason 含冷却；满 60m 时 confirmed:true",
+          "executed": false
+        }
       ],
       "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check 或 node --test），未 commit/push。语法检查与单元测试待劳拉执行。"
     },
@@ -339,12 +416,42 @@
         "未运行任何 shell 命令、未 commit/push"
       ],
       "test_cases": [
-        { "name": "偏暖(preopen)", "input": "2027-01-04 08:50, 正向资产涨 + USDCNH/DXY 跌 + US10Y -6bp + 含 BTC", "expected": "mode='preopen', sentiment='偏暖', assets=9(不含BTC/GC00Y), reasons 含资产名涨跌与偏暖标注, disclaimer 原文一致", "executed": false },
-        { "name": "偏冷(preopen)", "input": "2027-01-04 08:50, 正向资产跌 + USDCNH/DXY 涨 + US10Y +6bp", "expected": "mode='preopen', sentiment='偏冷', reasons 含 NQ/USDCNH/DXY/US10Y 偏冷标注", "executed": false },
-        { "name": "中性(intraday/afterhours)", "input": "多空抵消分化(10:15) 与 全部未达半阈值(16:30)", "expected": "分别为 mode='intraday'/sentiment='中性' 与 mode='afterhours'/sentiment='中性'，reasons 含依据与缺失/未达阈值提示", "executed": false },
-        { "name": "数据不足(no_data/sim/空state)", "input": "2有效资产 + no_data + sim，以及 null state", "expected": "剔除 no_data/sim，assets.length=2，sentiment='数据不足'，reasons 标有效不足与缺失清单；null state 不抛错", "executed": false },
-        { "name": "休市含BTC与GC00Y(holiday)", "input": "2027-01-01 10:00 元旦，CN00Y+0.2%、BTC+6.0%、GC00Y+1.2%", "expected": "mode='holiday', sentiment='偏暖', assets 含 BTC 与 GC00Y, reasons 含比特币与COMEX黄金", "executed": false },
-        { "name": "US10Y ±4bp 边界与 digest Markdown", "input": "US10Y 4.53(+3bp) vs 4.54(+4bp) + buildLinkageSectionMarkdown", "expected": "+3bp 不计票(中性)，+4bp 计冷票(偏冷)；Markdown 含 ## 隔夜联动、**偏冷**、+4bp 与免责提示", "executed": false }
+        {
+          "name": "偏暖(preopen)",
+          "input": "2027-01-04 08:50, 正向资产涨 + USDCNH/DXY 跌 + US10Y -6bp + 含 BTC",
+          "expected": "mode='preopen', sentiment='偏暖', assets=9(不含BTC/GC00Y), reasons 含资产名涨跌与偏暖标注, disclaimer 原文一致",
+          "executed": false
+        },
+        {
+          "name": "偏冷(preopen)",
+          "input": "2027-01-04 08:50, 正向资产跌 + USDCNH/DXY 涨 + US10Y +6bp",
+          "expected": "mode='preopen', sentiment='偏冷', reasons 含 NQ/USDCNH/DXY/US10Y 偏冷标注",
+          "executed": false
+        },
+        {
+          "name": "中性(intraday/afterhours)",
+          "input": "多空抵消分化(10:15) 与 全部未达半阈值(16:30)",
+          "expected": "分别为 mode='intraday'/sentiment='中性' 与 mode='afterhours'/sentiment='中性'，reasons 含依据与缺失/未达阈值提示",
+          "executed": false
+        },
+        {
+          "name": "数据不足(no_data/sim/空state)",
+          "input": "2有效资产 + no_data + sim，以及 null state",
+          "expected": "剔除 no_data/sim，assets.length=2，sentiment='数据不足'，reasons 标有效不足与缺失清单；null state 不抛错",
+          "executed": false
+        },
+        {
+          "name": "休市含BTC与GC00Y(holiday)",
+          "input": "2027-01-01 10:00 元旦，CN00Y+0.2%、BTC+6.0%、GC00Y+1.2%",
+          "expected": "mode='holiday', sentiment='偏暖', assets 含 BTC 与 GC00Y, reasons 含比特币与COMEX黄金",
+          "executed": false
+        },
+        {
+          "name": "US10Y ±4bp 边界与 digest Markdown",
+          "input": "US10Y 4.53(+3bp) vs 4.54(+4bp) + buildLinkageSectionMarkdown",
+          "expected": "+3bp 不计票(中性)，+4bp 计冷票(偏冷)；Markdown 含 ## 隔夜联动、**偏冷**、+4bp 与免责提示",
+          "executed": false
+        }
       ],
       "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check、node --test 或无头浏览器 12 视图截图），未 commit/push。语法检查、单测与浏览器 12 视图及信号条截图待劳拉执行。"
     },
@@ -372,14 +479,54 @@
         "未运行任何 shell 命令、未 commit/push"
       ],
       "test_cases": [
-        { "name": "6 资产存在与 secid 格式", "input": "DEFAULT_MACRO_ASSETS", "expected": "DXY(100.UDI)/US10Y(171.US10Y)/NQ(103.NQ00Y)/HSI(100.HSI)/HG(101.HG00Y)/BTC(150.BTCUSD) 齐全，含 impactUp/Down/category/unit/pinned，BTC alertEnabled=false，US10Y dailyBpThreshold=8", "executed": false },
-        { "name": "resolveThresholds 分资产与回退", "input": "USDCNH/DXY/CL00Y/B00Y/GC00Y/BTC/US10Y/CUSTOM", "expected": "USDCNH 0.3/0.15、DXY 0.5/0.25、CL/B 3/1.5、GC 1.5/0.8、BTC 5/2.5、US10Y mode='bp' dailyBpThreshold=8、CUSTOM 回退全局 config", "executed": false },
-        { "name": "USDCNH 0.4% vs 原油 0.4%", "input": "changePct=0.4", "expected": "USDCNH 触发 daily_move up；CL00Y 与 B00Y 不触发；CL00Y 3.0% 触发", "executed": false },
-        { "name": "BTC alertEnabled=false", "input": "changePct=10, spike15mPct=5, hasSpikeRef=true", "expected": "alertEnabled=false, crossedDir=null, triggers=[]", "executed": false },
-        { "name": "US10Y bp 判定", "input": "prevClose=4.50, price=4.57/4.58/4.42", "expected": "+7bp 不触发（即使 spike15mPct=1.2）；+8bp 精准触发 up（无浮点误差）；-8bp 触发 down", "executed": false },
-        { "name": "no_data 不误报", "input": "source='no_data' 或 price<=0", "expected": "crossedDir=null, triggers=[]", "executed": false },
-        { "name": "时段标签", "input": "2027-01-01/02-14/01-04 各北京时间", "expected": "元旦与补班周末=休市；02:30/08:29/21:00=隔夜；08:30/09:29=盘前；09:30/11:30/13:00/14:59=盘中；12:00=午间；15:00/20:59=盘后", "executed": false },
-        { "name": "旧配置兼容", "input": "无阈值旧配置 + 自定义排序/阈值 + 删除旧 B00Y + seeded 后删除 BTC", "expected": "保留顺序与自定义阈值、旧 B00Y 不复活、缺失的 6 新资产追加到末尾且补齐默认阈值/alertEnabled；linkageBatch1Seeded=true 后删除 BTC 不复活", "executed": false }
+        {
+          "name": "6 资产存在与 secid 格式",
+          "input": "DEFAULT_MACRO_ASSETS",
+          "expected": "DXY(100.UDI)/US10Y(171.US10Y)/NQ(103.NQ00Y)/HSI(100.HSI)/HG(101.HG00Y)/BTC(150.BTCUSD) 齐全，含 impactUp/Down/category/unit/pinned，BTC alertEnabled=false，US10Y dailyBpThreshold=8",
+          "executed": false
+        },
+        {
+          "name": "resolveThresholds 分资产与回退",
+          "input": "USDCNH/DXY/CL00Y/B00Y/GC00Y/BTC/US10Y/CUSTOM",
+          "expected": "USDCNH 0.3/0.15、DXY 0.5/0.25、CL/B 3/1.5、GC 1.5/0.8、BTC 5/2.5、US10Y mode='bp' dailyBpThreshold=8、CUSTOM 回退全局 config",
+          "executed": false
+        },
+        {
+          "name": "USDCNH 0.4% vs 原油 0.4%",
+          "input": "changePct=0.4",
+          "expected": "USDCNH 触发 daily_move up；CL00Y 与 B00Y 不触发；CL00Y 3.0% 触发",
+          "executed": false
+        },
+        {
+          "name": "BTC alertEnabled=false",
+          "input": "changePct=10, spike15mPct=5, hasSpikeRef=true",
+          "expected": "alertEnabled=false, crossedDir=null, triggers=[]",
+          "executed": false
+        },
+        {
+          "name": "US10Y bp 判定",
+          "input": "prevClose=4.50, price=4.57/4.58/4.42",
+          "expected": "+7bp 不触发（即使 spike15mPct=1.2）；+8bp 精准触发 up（无浮点误差）；-8bp 触发 down",
+          "executed": false
+        },
+        {
+          "name": "no_data 不误报",
+          "input": "source='no_data' 或 price<=0",
+          "expected": "crossedDir=null, triggers=[]",
+          "executed": false
+        },
+        {
+          "name": "时段标签",
+          "input": "2027-01-01/02-14/01-04 各北京时间",
+          "expected": "元旦与补班周末=休市；02:30/08:29/21:00=隔夜；08:30/09:29=盘前；09:30/11:30/13:00/14:59=盘中；12:00=午间；15:00/20:59=盘后",
+          "executed": false
+        },
+        {
+          "name": "旧配置兼容",
+          "input": "无阈值旧配置 + 自定义排序/阈值 + 删除旧 B00Y + seeded 后删除 BTC",
+          "expected": "保留顺序与自定义阈值、旧 B00Y 不复活、缺失的 6 新资产追加到末尾且补齐默认阈值/alertEnabled；linkageBatch1Seeded=true 后删除 BTC 不复活",
+          "executed": false
+        }
       ],
       "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check 或 node --test），未 commit/push。语法检查、单元测试待劳拉执行；6 资产真实东财 secid 待 Zhang 本地 Mac git pull 后核对。"
     },
@@ -409,26 +556,126 @@
         "未运行任何 shell 命令、未 commit/push"
       ],
       "test_cases": [
-        { "id": "#1", "input": "2027-01-01 周五 10:00", "expected": "holiday/元旦, isTrading:false, hhmm:'1500', sessionLabel:'休市(元旦)', elapsedFraction:1", "executed": false },
-        { "id": "#2", "input": "2027-01-02/03 周末 10:00", "expected": "isTradingDay:false, isWeekend:true, holidayName:'元旦', phase:'holiday', sessionLabel:'休市(元旦)'", "executed": false },
-        { "id": "#3", "input": "2027-01-04 09:29 / 09:30 / 10:00", "expected": "pre / morning(elapsed=1) / morning(elapsed=30)", "executed": false },
-        { "id": "#4", "input": "2027-01-04 11:30 / 12:00 / 13:00 / 14:59 / 15:00", "expected": "morning(120) / lunch(isTrading:true,0.62) / afternoon(120) / afternoon(239) / closed", "executed": false },
-        { "id": "#5", "input": "2027-02-05 周五 10:00", "expected": "holiday/春节, isTrading:false", "executed": false },
-        { "id": "#6", "input": "2027-02-14 周日(补班) / 02-15 周一", "expected": "02-14 weekend 仍休市 / 02-15 morning 开市", "executed": false },
-        { "id": "#7", "input": "2027-06-09 / 06-10", "expected": "端午节休市 / 正常盘中", "executed": false },
-        { "id": "#8", "input": "2027-10-08 周五 / 10-09 周六(补班)", "expected": "10-08 开市 / 10-09 weekend 仍休市", "executed": false },
-        { "id": "#9", "input": "2028-01-03 周一 10:00", "expected": "isTradingDay:true, calendarCovered:false, warn 仅一次", "executed": false },
-        { "id": "#10", "input": "extraHolidays:['2027-01-04']", "expected": "01-04 休市", "executed": false },
-        { "id": "#11", "input": "extraHolidays+extraTradingDays:['2027-01-01']", "expected": "01-01 交易日（最高优先级）", "executed": false },
-        { "id": "#12", "input": "非法条目与损坏 JSON 文件", "expected": "忽略并 warn，不抛错，内置表照常", "executed": false },
-        { "id": "#13", "input": "weekdaysOnly:true, 2027-01-01 15:05", "expected": "shouldAutoRunDigest=false", "executed": false },
-        { "id": "#14", "input": "weekdaysOnly:true, 2027-01-04 15:04 / 15:05", "expected": "false / true", "executed": false },
-        { "id": "#15", "input": "weekdaysOnly:false, 2027-01-01 15:05", "expected": "true", "executed": false },
-        { "id": "#16", "input": "lastRunDate='2027-01-04', 2027-01-04 15:05", "expected": "false", "executed": false },
-        { "id": "#18", "input": "base 2026-12-31 14:57 / cur 2027-01-04 09:32 (3/5/10m)", "expected": "全部无效(false)", "executed": false },
-        { "id": "#19", "input": "base 11:28 / cur 13:02 (跨午休)", "expected": "无效(false)，午休 sessionKey=null", "executed": false },
-        { "id": "#20", "input": "base 10:00 / cur 10:03 (3m)", "expected": "有效(true)", "executed": false },
-        { "id": "#21", "input": "base 10:00 / cur 10:20 (3m)", "expected": "无效(false)", "executed": false }
+        {
+          "id": "#1",
+          "input": "2027-01-01 周五 10:00",
+          "expected": "holiday/元旦, isTrading:false, hhmm:'1500', sessionLabel:'休市(元旦)', elapsedFraction:1",
+          "executed": false
+        },
+        {
+          "id": "#2",
+          "input": "2027-01-02/03 周末 10:00",
+          "expected": "isTradingDay:false, isWeekend:true, holidayName:'元旦', phase:'holiday', sessionLabel:'休市(元旦)'",
+          "executed": false
+        },
+        {
+          "id": "#3",
+          "input": "2027-01-04 09:29 / 09:30 / 10:00",
+          "expected": "pre / morning(elapsed=1) / morning(elapsed=30)",
+          "executed": false
+        },
+        {
+          "id": "#4",
+          "input": "2027-01-04 11:30 / 12:00 / 13:00 / 14:59 / 15:00",
+          "expected": "morning(120) / lunch(isTrading:true,0.62) / afternoon(120) / afternoon(239) / closed",
+          "executed": false
+        },
+        {
+          "id": "#5",
+          "input": "2027-02-05 周五 10:00",
+          "expected": "holiday/春节, isTrading:false",
+          "executed": false
+        },
+        {
+          "id": "#6",
+          "input": "2027-02-14 周日(补班) / 02-15 周一",
+          "expected": "02-14 weekend 仍休市 / 02-15 morning 开市",
+          "executed": false
+        },
+        {
+          "id": "#7",
+          "input": "2027-06-09 / 06-10",
+          "expected": "端午节休市 / 正常盘中",
+          "executed": false
+        },
+        {
+          "id": "#8",
+          "input": "2027-10-08 周五 / 10-09 周六(补班)",
+          "expected": "10-08 开市 / 10-09 weekend 仍休市",
+          "executed": false
+        },
+        {
+          "id": "#9",
+          "input": "2028-01-03 周一 10:00",
+          "expected": "isTradingDay:true, calendarCovered:false, warn 仅一次",
+          "executed": false
+        },
+        {
+          "id": "#10",
+          "input": "extraHolidays:['2027-01-04']",
+          "expected": "01-04 休市",
+          "executed": false
+        },
+        {
+          "id": "#11",
+          "input": "extraHolidays+extraTradingDays:['2027-01-01']",
+          "expected": "01-01 交易日（最高优先级）",
+          "executed": false
+        },
+        {
+          "id": "#12",
+          "input": "非法条目与损坏 JSON 文件",
+          "expected": "忽略并 warn，不抛错，内置表照常",
+          "executed": false
+        },
+        {
+          "id": "#13",
+          "input": "weekdaysOnly:true, 2027-01-01 15:05",
+          "expected": "shouldAutoRunDigest=false",
+          "executed": false
+        },
+        {
+          "id": "#14",
+          "input": "weekdaysOnly:true, 2027-01-04 15:04 / 15:05",
+          "expected": "false / true",
+          "executed": false
+        },
+        {
+          "id": "#15",
+          "input": "weekdaysOnly:false, 2027-01-01 15:05",
+          "expected": "true",
+          "executed": false
+        },
+        {
+          "id": "#16",
+          "input": "lastRunDate='2027-01-04', 2027-01-04 15:05",
+          "expected": "false",
+          "executed": false
+        },
+        {
+          "id": "#18",
+          "input": "base 2026-12-31 14:57 / cur 2027-01-04 09:32 (3/5/10m)",
+          "expected": "全部无效(false)",
+          "executed": false
+        },
+        {
+          "id": "#19",
+          "input": "base 11:28 / cur 13:02 (跨午休)",
+          "expected": "无效(false)，午休 sessionKey=null",
+          "executed": false
+        },
+        {
+          "id": "#20",
+          "input": "base 10:00 / cur 10:03 (3m)",
+          "expected": "有效(true)",
+          "executed": false
+        },
+        {
+          "id": "#21",
+          "input": "base 10:00 / cur 10:20 (3m)",
+          "expected": "无效(false)",
+          "executed": false
+        }
       ],
       "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check、node --test 或浏览器实测），未 commit/push。语法检查、单元测试与 #23-#25 无头浏览器截图待劳拉执行。"
     },

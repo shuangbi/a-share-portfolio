@@ -22,6 +22,7 @@ function sentimentBadgeClass(level) {
   if (level === 'hot') return 'sentiment-hot';
   if (level === 'warm') return 'sentiment-warm';
   if (level === 'cold') return 'sentiment-cold';
+  if (level === 'no_data') return 'sentiment-insufficient';
   return 'sentiment-neutral';
 }
 
@@ -45,33 +46,48 @@ export function initLimitUpView({ showToast, openKlineModal }) {
     if (!data) return;
 
     const s = data.summary || {};
+    const isNoData = data.source === 'no_data';
+    const missingPools = Array.isArray(data.missingPools) ? data.missingPools : [];
     const timeStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     if (els.meta) {
-      els.meta.textContent = `日期：${data.date || '—'} · 数据源：东方财富涨停股池 · 更新于 ${timeStr}`;
+      if (isNoData) {
+        els.meta.textContent = `日期：${data.date || '—'} · 涨停股池数据缺失（no_data） · 更新于 ${timeStr}`;
+      } else if (missingPools.length > 0) {
+        const poolText = missingPools.map(p => (p === 'zt' ? '涨停池' : p === 'zb' ? '炸板池' : p)).join('/');
+        els.meta.textContent = `日期：${data.date || '—'} · 数据源：东方财富（部分缺失：${poolText}） · 更新于 ${timeStr}`;
+      } else {
+        els.meta.textContent = `日期：${data.date || '—'} · 数据源：东方财富涨停股池 · 更新于 ${timeStr}`;
+      }
     }
 
     if (els.summary) {
       const zbRate = isFiniteNum(s.zbRate) ? Number(s.zbRate) : null;
+      const maxStreakText = isFiniteNum(s.maxStreak) ? `${Number(s.maxStreak)} 连板` : '—';
+      const ztCountText = isFiniteNum(s.ztCount) ? `${Number(s.ztCount)} 只` : '—';
+      const lianbanText = isFiniteNum(s.lianbanCount) ? `${Number(s.lianbanCount)} 只` : '—';
+      const zbCountText = isFiniteNum(s.zbCount) ? `${Number(s.zbCount)} 只` : '—';
+      const badgeLevel = isNoData ? 'no_data' : s.sentimentLevel;
+      const badgeLabel = s.sentimentLabel || (isNoData ? '数据缺失' : '震荡分化');
       els.summary.innerHTML = `
         <div class="limitup-kpi-card">
           <div class="muted">最高连板</div>
-          <div class="mono up-text limitup-kpi-val">${s.maxStreak ?? 0} 连板</div>
+          <div class="mono up-text limitup-kpi-val">${maxStreakText}</div>
         </div>
         <div class="limitup-kpi-card">
           <div class="muted">涨停家数</div>
-          <div class="mono up-text limitup-kpi-val">${s.ztCount ?? 0} 只</div>
+          <div class="mono up-text limitup-kpi-val">${ztCountText}</div>
         </div>
         <div class="limitup-kpi-card">
           <div class="muted">连板梯队 (≥2板)</div>
-          <div class="mono up-text limitup-kpi-val">${s.lianbanCount ?? 0} 只</div>
+          <div class="mono up-text limitup-kpi-val">${lianbanText}</div>
         </div>
         <div class="limitup-kpi-card">
           <div class="muted">炸板家数 / 炸板率</div>
-          <div class="mono limitup-kpi-val">${s.zbCount ?? 0} 只 · <span class="${zbRate !== null && zbRate >= 40 ? 'down-text' : ''}">${zbRate !== null ? `${zbRate}%` : '—'}</span></div>
+          <div class="mono limitup-kpi-val">${zbCountText} · <span class="${zbRate !== null && zbRate >= 40 ? 'down-text' : ''}">${zbRate !== null ? `${zbRate}%` : '—'}</span></div>
         </div>
         <div class="limitup-kpi-card">
           <div class="muted">市场情绪温度</div>
-          <div><span class="sentiment-badge ${sentimentBadgeClass(s.sentimentLevel)}">${esc(s.sentimentLabel || '震荡分化')}</span></div>
+          <div><span class="sentiment-badge ${sentimentBadgeClass(badgeLevel)}">${esc(badgeLabel)}</span></div>
         </div>
       `;
     }
@@ -87,7 +103,10 @@ export function initLimitUpView({ showToast, openKlineModal }) {
     if (els.ladder) {
       const tiers = (Array.isArray(data.tiers) ? data.tiers : []).filter(t => !onlyLianban || (Number(t.streak) || 0) >= 2);
       if (!tiers.length) {
-        els.ladder.innerHTML = `<div class="empty-state">${onlyLianban ? '当前暂无2板及以上连板标的' : '当前暂无涨停数据'}</div>`;
+        const emptyMsg = (isNoData || missingPools.includes('zt'))
+          ? '涨停股池数据缺失，请稍后重试'
+          : (onlyLianban ? '当前暂无2板及以上连板标的' : '当前暂无涨停数据');
+        els.ladder.innerHTML = `<div class="empty-state">${esc(emptyMsg)}</div>`;
       } else {
         els.ladder.innerHTML = tiers.map(tier => {
           const isHigh = (Number(tier.streak) || 0) >= 3;
@@ -141,7 +160,7 @@ export function initLimitUpView({ showToast, openKlineModal }) {
               </button>
             `;
           }).join('')
-        : '<span class="muted" style="font-size:12px;">当前无炸板标的</span>';
+        : `<span class="muted" style="font-size:12px;">${esc((isNoData || missingPools.includes('zb')) ? '炸板股池数据缺失' : '当前无炸板标的')}</span>`;
     }
   }
 
@@ -154,12 +173,29 @@ export function initLimitUpView({ showToast, openKlineModal }) {
       if (!data || typeof data !== 'object') throw new Error('响应格式异常');
       lastSuccessTimeStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       renderData(data);
-      window.__updateFeedHealth?.('limitup', {
-        label: '连板梯队/涨停池',
-        source: data.source || 'eastmoney',
-        level: 'ok',
-        detail: `${data.summary?.ztCount ?? 0}涨停`
-      });
+      const missingPools = Array.isArray(data.missingPools) ? data.missingPools : [];
+      if (data.source === 'no_data') {
+        window.__updateFeedHealth?.('limitup', {
+          label: '连板梯队/涨停池',
+          source: 'no_data',
+          level: 'warn',
+          detail: '涨停股池数据缺失'
+        });
+      } else if (missingPools.length > 0) {
+        window.__updateFeedHealth?.('limitup', {
+          label: '连板梯队/涨停池',
+          source: data.source || 'eastmoney',
+          level: 'warn',
+          detail: `部分缺失(${missingPools.join('/')})`
+        });
+      } else {
+        window.__updateFeedHealth?.('limitup', {
+          label: '连板梯队/涨停池',
+          source: data.source || 'eastmoney',
+          level: 'ok',
+          detail: `${isFiniteNum(data.summary?.ztCount) ? Number(data.summary.ztCount) : '—'}涨停`
+        });
+      }
     } catch (err) {
       const errMsg = err?.message || '请求失败';
       const lastOkNote = lastSuccessTimeStr ? `（上次成功 ${lastSuccessTimeStr}）` : '';
