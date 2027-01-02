@@ -1,18 +1,49 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T09:45:00+08:00",
+  "updated_at": "2027-01-02T09:46:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "联动第二批已交付待审查（gemini/interface-overnight-linkage-brief）",
+      "status": "联动第三批 #29 已交付待审查（gemini/monitoring-linkage-confirmation-alerts）",
       "bubble": "等待审查",
-      "progress_note": "已完成任务 #28 gemini/interface-overnight-linkage-brief（联动第二批）：macroMonitor.js 新增纯函数 buildLinkageBrief(state, date, overrides) 与常量并导出；server.js 新增 GET /api/macro/linkage-brief；digestEngine.js 真接入 buildLinkageBrief 快照输出 linkage 字段与 Markdown「隔夜联动」一节并导出 buildLinkageSectionMarkdown/buildDigestMarkdown；public/index.html + public/app.js + public/styles.css 新增首页顶部盘前信号条（情绪三档配色、盘中 A50/恒科/USDCNH 一致性印证、依据条目、时点、免责小字、失败静默隐藏、XSS 转义）；新增 tests/linkageBrief.test.js。未运行任何 shell 命令、未 commit/push，语法检查/单测/浏览器 12 视图截图待劳拉执行。",
+      "progress_note": "已完成任务 #29 gemini/monitoring-linkage-confirmation-alerts（联动第三批）：macroMonitor.js 新增配置项 linkageConfirmEnabled（默认 true，read/writeMacroConfig 与 mergeMacroConfigWithDefaults 兼容旧配置）、核心资产组 CORE_LINKAGE_IDS（8 资产）、方向归一化 riskDirection(asset, changeSign)、组合键 buildLinkageComboKey、纯函数 evaluateLinkageConfirmation(recentIncidents, newIncident, now, options)（15m 窗口同向计数/同资产只计一次/BTC与非核心及breaking_news排除/60m 组合冷却支持 options.lastComboAt 注入）；pollMacroQuotes 接入印证门控（开时单资产标 webhookSuppressed:'awaiting_confirmation'，成立时推一条附印证组合说明的 webhook 并标相关 incident webhookSent；关时完全回旧行为；breaking_news 不受影响；BTC 永不参与）；新增 tests/linkageConfirmation.test.js。未运行任何 shell 命令、未 commit/push，语法检查与单测待劳拉执行。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-linkage-confirmation-alerts",
+      "title": "【联动3 #29】跨资产印证告警（未运行 shell，测试由劳拉跑）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "monitoring",
+      "branch": "gemini/monitoring-linkage-confirmation-alerts",
+      "changes": [
+        "macroMonitor.js：DEFAULT_MACRO_CONFIG 新增 linkageConfirmEnabled: true；mergeMacroConfigWithDefaults 与 writeMacroConfig 兼容旧配置（缺省默认 true，显式 false 保留 false），关时完全回旧行为。",
+        "macroMonitor.js：新增常量 CORE_LINKAGE_IDS = ['CN00Y', 'USDCNH', 'HSTECH', 'HSI', 'NQ', 'KS11', 'DXY', 'US10Y']（保留批次二 LINKAGE_CORE_IDS 不变）、CORE_LINKAGE_SET、LINKAGE_CONFIRM_WINDOW_MS（15m）、LINKAGE_COMBO_COOLDOWN_MS（60m）、LINKAGE_CONFIRM_MIN_ASSETS（2）及内存冷却表 linkageComboCooldownMap。",
+        "macroMonitor.js：新增纯函数 normalizeLinkageAssetId（兼容 KOSPI->KS11）、riskDirection(asset, changeSign)（复用 LINKAGE_INVERSE_IDS：USDCNH/DXY/US10Y 上行='cold'，其余上行='warm'，下行相反）、parseIncidentTs、buildLinkageComboKey、readLastComboTimestamp、buildLinkageComboSummary、evaluateLinkageConfirmation(recentIncidents, newIncident, now, options)（15m 窗口同向核心资产计数、同一资产取最新方向只计一次、BTC/非核心/breaking_news 排除、同组合 60m 冷却支持 options.lastComboAt Map/对象注入，返回 {confirmed, direction, combo, reason}）。",
+        "macroMonitor.js：sendMacroWebhook 在 incident.linkageSummary 存在时追加「跨资产印证」说明行；pollMacroQuotes 接入印证门控：linkageConfirmEnabled 开时单资产异动仅记 incident 并标 webhookSuppressed:'awaiting_confirmation'，印证成立且可推送 webhook 时记录组合冷却、推一条附印证组合说明的 webhook，并标记窗口内相关同向 incident webhookSent:true（及 webhookSentAt/linkageDirection/linkageCombo/linkageSummary，移除 webhookSuppressed）；关时完全沿用旧推送逻辑；breaking_news 推送不受影响；BTC 永不参与。",
+        "macroMonitor.js：导出 CORE_LINKAGE_IDS、LINKAGE_INVERSE_IDS、LINKAGE_CONFIRM_WINDOW_MS、LINKAGE_COMBO_COOLDOWN_MS、riskDirection、buildLinkageComboKey、evaluateLinkageConfirmation，不破坏任何既有导出。",
+        "tests/linkageConfirmation.test.js（新增）：node:test + node:assert/strict 纯函数用例，覆盖配置默认与旧配置兼容、方向归一化（USDCNH 上行 + CN00Y 下行 = 同向 cold）、同向 2 资产确认、反向不确认、单资产/同资产重复/超 15m 窗口不确认、BTC/非核心/breaking_news 排除、60m 冷却（对象与 Map 注入 options.lastComboAt）与冷却过期恢复。"
+      ],
+      "not_changed": [
+        "未改阈值本身，未新增资产，未改批次二 LINKAGE_CORE_IDS/buildLinkageBrief",
+        "未改 server.js 与前端文件",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "test_cases": [
+        { "name": "CORE_LINKAGE_IDS 与配置兼容", "input": "DEFAULT_MACRO_CONFIG / mergeMacroConfigWithDefaults(旧配置 & linkageConfirmEnabled:false)", "expected": "CORE_LINKAGE_IDS 含 8 核心资产(KS11)；旧配置缺省 linkageConfirmEnabled=true；显式 false 保持 false", "executed": false },
+        { "name": "方向归一化（USDCNH上行+CN00Y下行=同向cold）", "input": "riskDirection 各资产 + recent=[USDCNH up -5m], new=CN00Y down", "expected": "USDCNH/DXY/US10Y 上行='cold'、下行='warm'，其余相反；KOSPI 归一化为 KS11；组合返回 confirmed:true, direction:'cold', combo:['CN00Y','USDCNH']", "executed": false },
+        { "name": "同向2资产确认", "input": "recent=[CN00Y up -10m], new=HSTECH up", "expected": "confirmed:true, direction:'warm', combo:['CN00Y','HSTECH']，reason 含两资产名", "executed": false },
+        { "name": "反向不确认", "input": "CN00Y up + HSTECH down；CN00Y up + USDCNH up", "expected": "均返回 confirmed:false, direction:'cold', combo 仅含新资产", "executed": false },
+        { "name": "单资产/同资产重复/超15m不确认", "input": "单事件；CN00Y spike_15m+daily_move 同向；HSTECH -15m01s + CN00Y 0", "expected": "均返回 confirmed:false, direction:'warm', combo:['CN00Y']", "executed": false },
+        { "name": "BTC/非核心/breaking_news 排除", "input": "BTC+CN00Y；CN00Y+BTC；CL00Y+CN00Y；CN00Y+NEWS(breaking_news)", "expected": "全部 confirmed:false，BTC/CL00Y/NEWS 均不计入 combo", "executed": false },
+        { "name": "60m冷却内不重复", "input": "options.lastComboAt 注入 -30m(对象)、-59m59s(Map)、-60m(对象)", "expected": "前两次 confirmed:false 且 reason 含冷却；满 60m 时 confirmed:true", "executed": false }
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check 或 node --test），未 commit/push。语法检查与单元测试待劳拉执行。"
+    },
     {
       "id": "interface-overnight-linkage-brief",
       "title": "【联动2 #28】隔夜联动简报卡+盘前信号条（未运行 shell，测试与浏览器实测由劳拉跑）",
