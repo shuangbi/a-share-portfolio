@@ -224,6 +224,12 @@ const LINKAGE_INVERSE_IDS = new Set(['USDCNH', 'DXY', 'US10Y']);
 const LINKAGE_DISCLAIMER = '隔夜信号只解释开盘情绪，不代表全天方向';
 const LINKAGE_MIN_VALID_ASSETS = 3;
 
+const CORE_LINKAGE_IDS = ['CN00Y', 'USDCNH', 'HSTECH', 'HSI', 'NQ', 'KS11', 'DXY', 'US10Y'];
+const CORE_LINKAGE_SET = new Set(CORE_LINKAGE_IDS);
+const LINKAGE_CONFIRM_WINDOW_MS = 15 * 60 * 1000;
+const LINKAGE_COMBO_COOLDOWN_MS = 60 * 60 * 1000;
+const LINKAGE_CONFIRM_MIN_ASSETS = 2;
+
 const PRESET_MACRO_ASSETS = [
   {
     id: 'KS11',
@@ -286,11 +292,13 @@ const DEFAULT_MACRO_CONFIG = {
   spikePctThreshold: 0.8,
   cooldownMin: 30,
   webhookEnabled: false,
+  linkageConfirmEnabled: true,
   assets: DEFAULT_MACRO_ASSETS
 };
 
 const historyMap = new Map(); // assetId -> [{ ts, price }]
 const cooldownMap = new Map(); // `${assetId}:${ruleType}:${direction}` -> ts
+const linkageComboCooldownMap = new Map(); // `${direction}:${sortedCombo.join('+')}` -> ts
 const dailyCrossStateMap = new Map(); // assetId -> { activeDir: 'up' | 'down' | null, prevClose: number | null }
 const seenNewsIds = new Set();
 let latestQuotes = [];
@@ -654,6 +662,189 @@ function buildLinkageBrief(state, date = new Date(), overrides) {
   };
 }
 
+function normalizeLinkageAssetId(asset) {
+  const raw = typeof asset === 'string'
+    ? asset
+    : (asset?.id || asset?.assetId || '');
+  const upper = String(raw).trim().toUpperCase();
+  if (upper === 'KOSPI') return 'KS11';
+  return upper;
+}
+
+/**
+ * Pure helper: normalize an asset's price move sign into risk direction.
+ * USDCNH / DXY / US10Y moving up => 'cold' (down => 'warm'); others opposite.
+ */
+function riskDirection(asset, changeSign) {
+  const id = normalizeLinkageAssetId(asset);
+  let isUp = null;
+  if (changeSign === 'up' || changeSign === '+') {
+    isUp = true;
+  } else if (changeSign === 'down' || changeSign === '-') {
+    isUp = false;
+  } else if (typeof changeSign === 'number' && Number.isFinite(changeSign)) {
+    if (changeSign > 0) isUp = true;
+    else if (changeSign < 0) isUp = false;
+  } else if (typeof changeSign === 'string') {
+    const s = changeSign.trim().toLowerCase();
+    if (s === 'up' || s === 'pos' || s === 'positive' || s === 'rise') isUp = true;
+    else if (s === 'down' || s === 'neg' || s === 'negative' || s === 'fall') isUp = false;
+    else {
+      const n = Number(s);
+      if (Number.isFinite(n) && n !== 0) isUp = n > 0;
+    }
+  }
+  if (isUp === null) return null;
+  return LINKAGE_INVERSE_IDS.has(id)
+    ? (isUp ? 'cold' : 'warm')
+    : (isUp ? 'warm' : 'cold');
+}
+
+function parseIncidentTs(inc) {
+  if (!inc || typeof inc !== 'object') return null;
+  const raw = inc.triggeredAt !== undefined ? inc.triggeredAt : inc.ts;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.getTime() : null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildLinkageComboKey(direction, combo) {
+  const sorted = [...new Set((Array.isArray(combo) ? combo : []).map(normalizeLinkageAssetId).filter(Boolean))].sort();
+  return `${direction}:${sorted.join('+')}`;
+}
+
+function readLastComboTimestamp(lastComboAt, comboKey) {
+  if (!lastComboAt || !comboKey) return null;
+  let raw;
+  if (lastComboAt instanceof Map) {
+    raw = lastComboAt.get(comboKey);
+  } else if (typeof lastComboAt === 'object' && Object.prototype.hasOwnProperty.call(lastComboAt, comboKey)) {
+    raw = lastComboAt[comboKey];
+  }
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.getTime() : null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildLinkageComboSummary(evalResult, incidents = []) {
+  if (!evalResult || !Array.isArray(evalResult.combo) || evalResult.combo.length === 0) return '';
+  const dirLabel = evalResult.direction === 'warm' ? '风险偏暖' : '风险偏冷';
+  const nameById = new Map();
+  for (const a of [...DEFAULT_MACRO_ASSETS, ...PRESET_MACRO_ASSETS]) {
+    if (a && a.id) nameById.set(a.id, a.name);
+  }
+  for (const inc of Array.isArray(incidents) ? incidents : []) {
+    if (inc && inc.assetId && inc.name) {
+      nameById.set(normalizeLinkageAssetId(inc.assetId), inc.name);
+    }
+  }
+  const parts = evalResult.combo.map(id => {
+    const name = nameById.get(id);
+    return name ? `${name}(${id})` : id;
+  });
+  return `${dirLabel}（${parts.join(' + ')}，15分钟窗口同向确认）`;
+}
+
+/**
+ * Pure function: evaluate cross-asset confirmation for a new macro incident.
+ * - Counts distinct CORE_LINKAGE_IDS assets moving in the same normalized risk direction
+ *   within a 15-minute window (each asset counted once; BTC / non-core / breaking_news excluded).
+ * - Applies a 60-minute cooldown per combo (direction + sorted asset set), injectable via options.lastComboAt.
+ * - Returns { confirmed, direction, combo, reason }.
+ */
+function evaluateLinkageConfirmation(recentIncidents, newIncident, now = Date.now(), options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const windowMs = sanitizePositiveNumber(opts.windowMs) ?? LINKAGE_CONFIRM_WINDOW_MS;
+  const cooldownMs = sanitizePositiveNumber(opts.cooldownMs) ?? LINKAGE_COMBO_COOLDOWN_MS;
+  const minAssets = sanitizePositiveNumber(opts.minAssets) ?? LINKAGE_CONFIRM_MIN_ASSETS;
+  const nowMs = now instanceof Date
+    ? now.getTime()
+    : (typeof now === 'number' && Number.isFinite(now)
+      ? now
+      : (typeof now === 'string' && Number.isFinite(Date.parse(now)) ? Date.parse(now) : Date.now()));
+
+  if (!newIncident || typeof newIncident !== 'object') {
+    return { confirmed: false, direction: null, combo: [], reason: '无效异动事件' };
+  }
+  if (newIncident.ruleType === 'breaking_news') {
+    return { confirmed: false, direction: null, combo: [], reason: '突发快讯不参与跨资产印证' };
+  }
+
+  const newId = normalizeLinkageAssetId(newIncident.assetId || newIncident.symbol || '');
+  if (newId === 'BTC') {
+    return { confirmed: false, direction: null, combo: [], reason: 'BTC 不参与跨资产印证告警' };
+  }
+  if (!CORE_LINKAGE_SET.has(newId)) {
+    return { confirmed: false, direction: null, combo: [], reason: `非核心资产（${newId || 'UNKNOWN'}），不参与跨资产印证告警` };
+  }
+
+  const newDir = riskDirection(newId, newIncident.direction);
+  if (!newDir) {
+    return { confirmed: false, direction: null, combo: [], reason: '无法归一化异动方向' };
+  }
+
+  const newTs = parseIncidentTs(newIncident);
+  const effectiveNewTs = newTs !== null ? newTs : nowMs;
+  const windowStart = nowMs - windowMs;
+
+  const latestByAsset = new Map();
+  const historyList = Array.isArray(recentIncidents) ? recentIncidents : [];
+  for (const inc of historyList) {
+    if (!inc || typeof inc !== 'object' || inc.ruleType === 'breaking_news') continue;
+    const id = normalizeLinkageAssetId(inc.assetId || inc.symbol || '');
+    if (id === 'BTC' || !CORE_LINKAGE_SET.has(id)) continue;
+    const ts = parseIncidentTs(inc);
+    if (ts === null || ts < windowStart || ts > nowMs) continue;
+    const dir = riskDirection(id, inc.direction);
+    if (!dir) continue;
+    const prev = latestByAsset.get(id);
+    if (!prev || ts >= prev.ts) {
+      latestByAsset.set(id, { ts, dir });
+    }
+  }
+
+  if (effectiveNewTs >= windowStart && effectiveNewTs <= nowMs) {
+    latestByAsset.set(newId, { ts: effectiveNewTs, dir: newDir });
+  }
+
+  const combo = [];
+  for (const [id, entry] of latestByAsset.entries()) {
+    if (entry.dir === newDir) combo.push(id);
+  }
+  combo.sort();
+
+  if (combo.length < minAssets) {
+    return {
+      confirmed: false,
+      direction: newDir,
+      combo,
+      reason: `15分钟窗口内同向核心资产不足（${combo.length}/${minAssets}）`
+    };
+  }
+
+  const comboKey = buildLinkageComboKey(newDir, combo);
+  const lastFired = readLastComboTimestamp(opts.lastComboAt, comboKey);
+  if (lastFired !== null && nowMs - lastFired < cooldownMs) {
+    return {
+      confirmed: false,
+      direction: newDir,
+      combo,
+      reason: `同组合（${comboKey}）冷却中（${Math.round(cooldownMs / 60000)}分钟）`
+    };
+  }
+
+  return {
+    confirmed: true,
+    direction: newDir,
+    combo,
+    reason: `15分钟窗口内 ${combo.length} 个核心资产同向（${newDir === 'warm' ? '偏暖' : '偏冷'}）：${combo.join(' + ')}`
+  };
+}
+
 /**
  * Pure helper: evaluate spike_15m and daily_move triggers for a quote & asset.
  * - Rejects no_data / non-positive prices (never false-alerts).
@@ -819,6 +1010,9 @@ function mergeMacroConfigWithDefaults(parsed) {
   return {
     ...DEFAULT_MACRO_CONFIG,
     ...parsed,
+    linkageConfirmEnabled: parsed.linkageConfirmEnabled !== undefined
+      ? Boolean(parsed.linkageConfirmEnabled)
+      : DEFAULT_MACRO_CONFIG.linkageConfirmEnabled,
     linkageBatch1Seeded: seeded,
     assets
   };
@@ -860,6 +1054,9 @@ function writeMacroConfig(input) {
     spikePctThreshold: Math.max(0.2, Math.min(10, Number(input.spikePctThreshold) || prev.spikePctThreshold)),
     cooldownMin: Math.max(1, Math.min(240, Number(input.cooldownMin) || prev.cooldownMin)),
     webhookEnabled: input.webhookEnabled !== undefined ? Boolean(input.webhookEnabled) : prev.webhookEnabled,
+    linkageConfirmEnabled: input.linkageConfirmEnabled !== undefined
+      ? Boolean(input.linkageConfirmEnabled)
+      : prev.linkageConfirmEnabled,
     linkageBatch1Seeded: true,
     assets: assets.length > 0 ? assets : prev.assets
   };
@@ -1153,6 +1350,7 @@ async function sendMacroWebhook(webhookUrl, webhookType, incident) {
     `🚨 **全球宏观异动提醒 · ${incident.name} ${arrow}**`,
     `- 最新价: ${incident.price} (${incident.changePct >= 0 ? '+' : ''}${incident.changePct}%)`,
     incident.spike15mPct !== null ? `- 15分钟波动: ${incident.spike15mPct >= 0 ? '+' : ''}${incident.spike15mPct}%` : '',
+    incident.linkageSummary ? `- 跨资产印证: ${incident.linkageSummary}` : '',
     `- 触发规则: ${incident.headline}`,
     `- A股映射: ${incident.impactHint}`,
     `- 时间: ${incident.triggeredAtLocal}`
@@ -1757,14 +1955,76 @@ async function pollMacroQuotes({ getDigestConfig } = {}) {
     }
 
     if (newIncidents.length > 0) {
-      writeMacroIncidents([...newIncidents, ...existingIncidents]);
-      if (config.webhookEnabled && typeof getDigestConfig === 'function') {
-        const dCfg = getDigestConfig();
-        if (dCfg?.webhookUrl) {
-          for (const inc of newIncidents) {
-            await sendMacroWebhook(dCfg.webhookUrl, dCfg.webhookType, inc);
+      if (!config.linkageConfirmEnabled) {
+        writeMacroIncidents([...newIncidents, ...existingIncidents]);
+        if (config.webhookEnabled && typeof getDigestConfig === 'function') {
+          const dCfg = getDigestConfig();
+          if (dCfg?.webhookUrl) {
+            for (const inc of newIncidents) {
+              await sendMacroWebhook(dCfg.webhookUrl, dCfg.webhookType, inc);
+            }
           }
         }
+      } else {
+        const dCfg = (config.webhookEnabled && typeof getDigestConfig === 'function')
+          ? getDigestConfig()
+          : null;
+        const canSendWebhook = Boolean(config.webhookEnabled && dCfg?.webhookUrl);
+        const seenInBatch = [];
+
+        for (const inc of newIncidents) {
+          if (inc.ruleType === 'breaking_news') {
+            if (canSendWebhook) {
+              await sendMacroWebhook(dCfg.webhookUrl, dCfg.webhookType, inc);
+              inc.webhookSent = true;
+              inc.webhookSentAt = nowIso;
+            }
+            continue;
+          }
+
+          const windowPool = [...existingIncidents, ...seenInBatch];
+          const evalConfirm = evaluateLinkageConfirmation(windowPool, inc, now, {
+            lastComboAt: linkageComboCooldownMap
+          });
+
+          if (evalConfirm.confirmed) {
+            const comboKey = buildLinkageComboKey(evalConfirm.direction, evalConfirm.combo);
+            const comboSummary = buildLinkageComboSummary(evalConfirm, [...windowPool, inc]);
+            if (canSendWebhook) {
+              linkageComboCooldownMap.set(comboKey, now);
+              const webhookPayload = {
+                ...inc,
+                linkageDirection: evalConfirm.direction,
+                linkageCombo: evalConfirm.combo,
+                linkageComboKey: comboKey,
+                linkageSummary: comboSummary
+              };
+              await sendMacroWebhook(dCfg.webhookUrl, dCfg.webhookType, webhookPayload);
+              const comboSet = new Set(evalConfirm.combo);
+              for (const rel of [...windowPool, inc]) {
+                if (!rel || rel.ruleType === 'breaking_news') continue;
+                const relId = normalizeLinkageAssetId(rel.assetId);
+                if (!comboSet.has(relId)) continue;
+                const relTs = parseIncidentTs(rel);
+                if (relTs === null || relTs < now - LINKAGE_CONFIRM_WINDOW_MS || relTs > now) continue;
+                if (riskDirection(relId, rel.direction) !== evalConfirm.direction) continue;
+                rel.webhookSent = true;
+                rel.webhookSentAt = nowIso;
+                rel.linkageDirection = evalConfirm.direction;
+                rel.linkageCombo = evalConfirm.combo;
+                rel.linkageSummary = comboSummary;
+                delete rel.webhookSuppressed;
+              }
+            } else {
+              inc.webhookSuppressed = 'awaiting_confirmation';
+            }
+          } else {
+            inc.webhookSuppressed = 'awaiting_confirmation';
+          }
+          seenInBatch.push(inc);
+        }
+
+        writeMacroIncidents([...newIncidents, ...existingIncidents]);
       }
     }
 
@@ -1844,8 +2104,15 @@ module.exports = {
   LINKAGE_BATCH1_IDS,
   LINKAGE_CORE_IDS,
   LINKAGE_HOLIDAY_EXTRA_IDS,
+  LINKAGE_INVERSE_IDS,
   LINKAGE_DISCLAIMER,
+  CORE_LINKAGE_IDS,
+  LINKAGE_CONFIRM_WINDOW_MS,
+  LINKAGE_COMBO_COOLDOWN_MS,
   buildLinkageBrief,
+  riskDirection,
+  buildLinkageComboKey,
+  evaluateLinkageConfirmation,
   resolveThresholds,
   isAlertEnabled,
   getSessionLabel,
