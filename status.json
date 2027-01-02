@@ -1,18 +1,53 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T08:50:00+08:00",
+  "updated_at": "2027-01-02T09:00:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "交易日历与 I26 最小防护已交付待审查（gemini/monitoring-trading-calendar）",
+      "status": "联动第一批已交付待审查（gemini/monitoring-global-linkage-assets）",
       "bubble": "等待审查",
-      "progress_note": "已完成任务 #25 gemini/monitoring-trading-calendar（I33 交易日历 + I26 最小防护）：新增 tradingCalendar.js（2027 沪深北交易所休市区间表、调休补班仍休市口径注释、data/trading-calendar.json 覆盖与容错、未覆盖年份 calendarCovered:false + warn 一次、getMarketSession、sessionKeyFor、isSnapshotBaseValid）；etfMonitor.js getTradingSessionProgress 委托日历并加快照 sessionKey/base 有效性守卫与期指脉冲守卫；sectorEngine.js 快照环加同样守卫；digestEngine.js getBeijingTimeParts 增补 isTradingDay/holidayName 并导出 shouldAutoRunDigest；public/index.html 仅交易日文案去掉(周一至周五)；server.js 新增 GET /api/market/session；public/app.js updateMarketClock 拉取并每60秒刷新缓存（失败或跨日回退周末逻辑，假期显示休市（元旦）badge-neutral）；新增 tests/tradingCalendar.test.js 覆盖 #1-#16 与 #18-#21 纯函数部分。未运行任何 shell 命令，语法检查/单测/浏览器实测待劳拉执行。",
+      "progress_note": "已完成任务 #27 gemini/monitoring-global-linkage-assets（联动第一批）：macroMonitor.js 新增 6 资产（DXY/US10Y/NQ/HSI/HG/BTC，候选 secid 注释标明云端东财 502 未实测、拿不到显式 no_data、绝不模拟）、每资产独立阈值（USDCNH 0.3/0.15、DXY 0.5/0.25、US10Y dailyBpThreshold=8、原油 3/1.5、黄金 1.5/0.8、BTC 5/2.5 且 alertEnabled=false、其余指数 1.5/0.8）、异动事件增补 sessionLabel/sessionNote（复用 tradingCalendar.js）、导出纯函数（resolveThresholds/isAlertEnabled/getSessionLabel/getSessionInfo/evaluateMacroQuoteTriggers/mergeMacroConfigWithDefaults/sanitizeMacroAsset 及常量）、旧配置兼容（保留顺序与旧删除、补齐新字段与 6 新资产、linkageBatch1Seeded 防删除后复活）；新增 tests/globalLinkageAssets.test.js。未运行任何 shell 命令，语法检查/单测待劳拉执行。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "monitoring-global-linkage-assets",
+      "title": "【联动1 #27】补6资产+分资产阈值+时段标签（未运行 shell，测试由劳拉跑）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "monitoring",
+      "branch": "gemini/monitoring-global-linkage-assets",
+      "changes": [
+        "macroMonitor.js：DEFAULT_MACRO_ASSETS 新增 6 资产：DXY 美元指数(100.UDI, 0.5/0.25)、US10Y 美债10Y收益率(171.US10Y, dailyBpThreshold=8)、NQ 纳指期货(103.NQ00Y, 1.5/0.8)、HSI 恒生指数(100.HSI, 1.5/0.8)、HG COMEX铜(101.HG00Y, 1.5/0.8)、BTC 比特币(150.BTCUSD, 5/2.5, alertEnabled=false)；代码注释标明东财 secid 为候选值（云端 502 不可达未实测，拿不到显式 no_data，绝不模拟，待本地 Mac 核对）；原有 8 默认资产与 4 预设资产补齐对应 dailyPctThreshold/spikePctThreshold/alertEnabled。",
+        "macroMonitor.js：新增并导出纯函数 resolveThresholds(asset, config)、isAlertEnabled(asset)、getSessionInfo(date, overrides)、getSessionLabel(date, overrides)、evaluateMacroQuoteTriggers(quote, asset, config, options)、mergeMacroConfigWithDefaults(parsed)、sanitizeMacroAsset(a) 以及 DEFAULT_MACRO_ASSETS/PRESET_MACRO_ASSETS/DEFAULT_MACRO_CONFIG/LINKAGE_BATCH1_IDS，不破坏既有导出。",
+        "macroMonitor.js：异动判定接入 evaluateMacroQuoteTriggers（保留 I29 edge/crossing 与 cooldown 重试语义）；支持 US10Y bp 语义（price 即收益率%，toFixed(2) 避免浮点误差，±0.08pp=8bp 触发）；alertEnabled=false（BTC）不写 cross 状态、不产生 incident/webhook，仍保留在 state.quotes 列表中。",
+        "macroMonitor.js：所有异动事件（含 quote 异动与 breaking_news）新增 sessionLabel（隔夜/盘前/盘中/午间/盘后/休市）与 sessionNote，复用 tradingCalendar.getMarketSession 与 getBeijingParts，交易日 00:00~08:29 与 21:00~23:59 归隔夜、08:30~09:29 归盘前、15:00~20:59 归盘后。",
+        "macroMonitor.js：readMacroConfig 改用 mergeMacroConfigWithDefaults，兼容旧配置自动补齐每资产阈值与 alertEnabled，不覆盖用户自定义阈值、资产顺序与旧资产删除；未标记 linkageBatch1Seeded 时仅把缺失的 6 个新增联动资产追加到末尾，writeMacroConfig 写入 linkageBatch1Seeded:true 后用户删除新资产不会再被补回。",
+        "tests/globalLinkageAssets.test.js（新增）：node:test + node:assert/strict 纯函数用例（不发网络），覆盖 6 资产存在与候选 secid 格式、resolveThresholds 分资产解析与全局回退、USDCNH 0.4% 触发而 WTI/布伦特原油 0.4% 不触发（原油 3.0% 触发）、BTC alertEnabled=false 不告警、US10Y bp 判定（+7bp 不触发、+8bp/-8bp 精准触发含浮点误差）、no_data/无效价不误报、时段标签（休市/调休周末/隔夜/盘前/盘中/午间/盘后）、旧配置兼容与防复活。"
+      ],
+      "not_changed": [
+        "未改 webhook 推送策略（第三批）",
+        "未做简报卡（第二批）",
+        "未删除任何现有默认或预设资产",
+        "未修改 public/macroMonitor.js、server.js、tradingCalendar.js",
+        "未给 6 新资产添加 sim 默认值或猜测未实测腾讯代码",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "test_cases": [
+        { "name": "6 资产存在与 secid 格式", "input": "DEFAULT_MACRO_ASSETS", "expected": "DXY(100.UDI)/US10Y(171.US10Y)/NQ(103.NQ00Y)/HSI(100.HSI)/HG(101.HG00Y)/BTC(150.BTCUSD) 齐全，含 impactUp/Down/category/unit/pinned，BTC alertEnabled=false，US10Y dailyBpThreshold=8", "executed": false },
+        { "name": "resolveThresholds 分资产与回退", "input": "USDCNH/DXY/CL00Y/B00Y/GC00Y/BTC/US10Y/CUSTOM", "expected": "USDCNH 0.3/0.15、DXY 0.5/0.25、CL/B 3/1.5、GC 1.5/0.8、BTC 5/2.5、US10Y mode='bp' dailyBpThreshold=8、CUSTOM 回退全局 config", "executed": false },
+        { "name": "USDCNH 0.4% vs 原油 0.4%", "input": "changePct=0.4", "expected": "USDCNH 触发 daily_move up；CL00Y 与 B00Y 不触发；CL00Y 3.0% 触发", "executed": false },
+        { "name": "BTC alertEnabled=false", "input": "changePct=10, spike15mPct=5, hasSpikeRef=true", "expected": "alertEnabled=false, crossedDir=null, triggers=[]", "executed": false },
+        { "name": "US10Y bp 判定", "input": "prevClose=4.50, price=4.57/4.58/4.42", "expected": "+7bp 不触发（即使 spike15mPct=1.2）；+8bp 精准触发 up（无浮点误差）；-8bp 触发 down", "executed": false },
+        { "name": "no_data 不误报", "input": "source='no_data' 或 price<=0", "expected": "crossedDir=null, triggers=[]", "executed": false },
+        { "name": "时段标签", "input": "2027-01-01/02-14/01-04 各北京时间", "expected": "元旦与补班周末=休市；02:30/08:29/21:00=隔夜；08:30/09:29=盘前；09:30/11:30/13:00/14:59=盘中；12:00=午间；15:00/20:59=盘后", "executed": false },
+        { "name": "旧配置兼容", "input": "无阈值旧配置 + 自定义排序/阈值 + 删除旧 B00Y + seeded 后删除 BTC", "expected": "保留顺序与自定义阈值、旧 B00Y 不复活、缺失的 6 新资产追加到末尾且补齐默认阈值/alertEnabled；linkageBatch1Seeded=true 后删除 BTC 不复活", "executed": false }
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell 命令（未执行 node --check 或 node --test），未 commit/push。语法检查、单元测试待劳拉执行；6 资产真实东财 secid 待 Zhang 本地 Mac git pull 后核对。"
+    },
     {
       "id": "monitoring-trading-calendar",
       "title": "【Ada派单 #25】交易日历（I33）+ 快照跨时段最小防护（I26）（未运行 shell，测试由劳拉跑）",
