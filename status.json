@@ -1,18 +1,41 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T17:08:00+08:00",
+  "updated_at": "2027-01-02T17:18:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成 #39 因子历史胜率归因（未运行 shell，待劳拉验收）",
-      "bubble": "分支 gemini/analytics-factor-attribution 已就绪，未运行 shell，待劳拉验收",
-      "progress_note": "完成 #39（分支 gemini/analytics-factor-attribution，基线 88ea27b）：1) 新增 factorAttribution.js（5因子固定组序、同日同股跨策略去重并集、T+3/T+5/T+10 胜率/均收益/盈亏比/回撤、pending 不进分母、MIN_SAMPLE=10、sim/no_data/无因子/无入场日线/K线不可用排除计数、并发分批<=8）；2) server.js 新增 GET /api/signal-events/factor-attribution；3) public/index.html + public/screenerDigest.js + public/styles.css 在信号日志面板新增点击触发的归因表格与免责声明；4) 新增 tests/factorAttribution.test.js（mock K线）。未运行 shell/未 commit/push，待劳拉验收。",
+      "status": "已完成 #40 个股 Alpha vs 板块 Beta 拆解 + RS 斜率（未运行 shell，待劳拉验收）",
+      "bubble": "分支 gemini/analytics-alpha-beta-rs 已就绪，未运行 shell，待劳拉验收",
+      "progress_note": "完成 #40（分支 gemini/analytics-alpha-beta-rs，基线 8b05207）：1) 新增 alphaBetaEngine.js（纯函数 computeAlphaBeta/computeRsSlope/enrichAlphaBeta，申万腾讯同源编码对齐、五种 no_data reason、±1.0 描述性标注、双基准沪深300/中证1000 10日 OLS RS 斜率、热力图/指数各取一次、个股并发<=8、不改权重）；2) screenerEngine.js 在排序后、sectorSummary 前接入富集并透传 alphaBetaMeta；3) server.js 在选股 run 与 digest（手动+定时）注入 fetchSectorHeatmap；4) public/index.html + public/screenerDigest.js + public/styles.css 新增「Alpha / RS斜率」列（8→9列，空态/展开行 colspan=9，缺失明示不显示0，表下免责小字，旧结果兼容）；5) 新增 tests/alphaBeta.test.js（node:test，全 mock）。未运行 shell/未 commit/push，待劳拉验收。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-alpha-beta-rs",
+      "title": "【#40】个股 Alpha vs 板块 Beta 拆解 + RS 斜率（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "branch": "gemini/analytics-alpha-beta-rs",
+      "changes": [
+        "alphaBetaEngine.js（新增）：导出 ALPHA_LABEL_THRESHOLD_PP=1.0、RS_WINDOW_DAYS=10、RS_BENCHMARKS(sh000300/sh000852)、ALPHA_BETA_DISCLAIMER 及纯函数 computeAlphaBeta/computeRsSlope/enrichAlphaBeta；严格仅在 source==='shenwan_tencent' 或 'shenwan_tencent_cached' 时按申万 code 对齐，绝不按名硬凑；完整返回五种 no_data reason（stock_change_missing|sector_unmapped|sector_source_mismatch|sector_not_found|sector_change_missing）且 alpha/beta 为 null 不以 0 冒充；描述性标注阈值 ±1.0（领涨/抗跌/跟风（弱于行业）/同步）；RS 斜率按 date||time 前 10 位去重升序过滤 close>0 对齐最近 11 共同交易日，OLS 回归输出 rsSlopePctPerDay(3位)/rs10Pct(2位)/startDate/endDate，不足 11 日或 sim/no_data/失败标 no_data；enrichAlphaBeta 热力图与两指数('101',20)各取一次，个股('101',20)分批并发<=8、单股失败隔离、双基准独立、缺失 deps 不抛错不联网。",
+        "screenerEngine.js：引入 enrichAlphaBeta/ALPHA_BETA_DISCLAIMER；runScreener 在排序后、buildSectorCrowding 前安全调用 enrichAlphaBeta（deps 透传 fetchSectorHeatmap/fetchKlineBars），失败不拖垮选股主流程；返回体新增 alphaBetaMeta（sectorSource/benchmarkSources/disclaimer）；writeLastScreenerResult 可选保留 alphaBetaMeta。",
+        "server.js：POST /api/screeners/:id/run、POST /api/digest/run 与 startDigestScheduler 注入 fetchSectorHeatmap（既有 import），last-result 持久化 alphaBetaMeta。",
+        "public/index.html + public/screenerDigest.js + public/styles.css：选股结果表新增「Alpha / RS斜率」列（8→9列，空态与因子展开行 colspan 同步为 9），主行展示 Alpha ±x.xxpp · 标注 与 RS斜率 ±x.xxx/日（沪深300），title 披露行业涨幅、中证1000 斜率、RS10、起止日与口径，no_data 与旧结果（无 alphaBeta 字段）明示「行业数据缺失」/「RS数据缺失」不显示 0；全部动态文本经 esc()；表下新增免责小字；styles.css 沿深色主题新增 .alpha-beta-cell/.ab-label/.alpha-beta-disclaimer 样式。",
+        "tests/alphaBeta.test.js（新增）：node:test + node:assert/strict + 全 mock，覆盖导出常量、Alpha 手算(+5.16/+2.16→+3.00 领涨)、±1.0 边界（领涨/抗跌/跟风/同步）与 _cached、五种 no_data reason 及非申万源不按名硬凑、RS 线性序列正/负/非平基准手算、日期对齐（date/time 前10位/乱序/重复/非正close/错位/不足11）、enrichAlphaBeta（热力图与双指数各取一次/并发<=8/单股失败隔离/双基准独立/缺失 deps 降级）、runScreener 集成不改排序且安全降级。",
+        "status.json：更新吉尔状态并登记 #40。"
+      ],
+      "not_changed": [
+        "未修改选股权重、评分公式、排序规则、筛选条件",
+        "未修改 sectorSummary 行业聚合口径与因子归因逻辑",
+        "未修改其它页面",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或无头浏览器 12 视图截图），未 commit/push。待劳拉运行验收。"
+    },
     {
       "id": "analytics-factor-attribution",
       "title": "【#39】因子历史胜率归因（T+3/T+5/T+10 胜率/盈亏比/回撤，未运行 shell）",

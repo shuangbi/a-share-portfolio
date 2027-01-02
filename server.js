@@ -2022,6 +2022,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       portfolio: readPortfolio(),
       fetchLiveQuotesMultiSource,
       fetchKlineBars,
+      fetchSectorHeatmap,
       stepSimQuote,
       recordTickAndGetMicrostructure,
       analyzeShortTermSignals
@@ -2046,6 +2047,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
       metaText: `扫描 ${result.scannedCount} 只 · 命中 ${result.matchedCount} 只${truncNote} · 数据源 ${result.source}`,
       period: result.period || scr.period || '101',
       funnel: result.funnel || null,
+      alphaBetaMeta: result.alphaBetaMeta || null,
       results: result.results,
       savedAt: result.runAt
     });
@@ -2168,6 +2170,7 @@ async function fetchAllAShareMedian(mode = 'auto') {
         readPortfolio,
         fetchLiveQuotesMultiSource,
         fetchKlineBars,
+        fetchSectorHeatmap,
         stepSimQuote,
         recordTickAndGetMicrostructure,
         analyzeShortTermSignals
@@ -2704,6 +2707,7 @@ server.listen(PORT, HOST, () => {
     readPortfolio,
     fetchLiveQuotesMultiSource,
     fetchKlineBars,
+    fetchSectorHeatmap,
     stepSimQuote,
     recordTickAndGetMicrostructure,
     analyzeShortTermSignals

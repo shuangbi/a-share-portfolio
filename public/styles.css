@@ -4265,3 +4265,71 @@ body.scheme-intl .linkage-sentiment-pill.sentiment-cold {
   line-height: 1.45;
   color: var(--text-muted);
 }
+
+/* Alpha vs Beta & RS Slope Column (#40) */
+.alpha-beta-cell {
+  min-width: 176px;
+  font-size: 11.5px;
+  line-height: 1.42;
+  white-space: nowrap;
+}
+
+.ab-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.ab-missing {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.ab-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text);
+}
+
+.ab-label.is-lead {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+.ab-label.is-resilient {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+.ab-label.is-lag {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.34);
+}
+
+.ab-label.is-sync {
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.alpha-beta-disclaimer {
+  margin-top: 8px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.04);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
