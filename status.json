@@ -14,6 +14,27 @@
   ],
   "tasks": [
     {
+      "id": "general-patrol-sync-color",
+      "title": "【#46】【并行小单】巡查同步修复+数据源颜色语义（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "alice",
+      "workstream": "general",
+      "branch": "alice/general-patrol-sync-color",
+      "changes": [
+        "public/styles.css：新增固定健康文字色类 .health-text-ok(#10b981，与 .dot-ok 同色)、.health-text-warn(#fcd34d，与现有 .warn-text/.status-warn 同色)、.health-text-error(#ef4444，与 .dot-error 同色)，不依赖 --up/--down 涨跌主题变量，两种主题（scheme-cn/scheme-intl）下语义恒定且暗底可读。",
+        "public/app.js：renderFeedHealthIndicator() 浮层行内文字色映射由 error→down-text / warn→warn-text / ok→up-text 改为固定类 health-text-${lvl}（error→health-text-error 恒红、warn→health-text-warn 恒琥珀、ok→health-text-ok 恒绿）。",
+        "仓库外同步修复（不入本 PR）：/home/hatch/workspace/office-mcp/server.js log() 分配 changelog id 由 (s.changelog.at(-1)?.id || 0) + 1 改为遍历现有 changelog 取最大有限数值 id + 1（忽略非数值 id），避免末条无 id 或历史 id 重置导致撞号。",
+        "status.json：登记 #46（assignee: alice，branch: alice/general-patrol-sync-color，status: reviewing），未改动他人任务或 gemini agent 状态。"
+      ],
+      "not_changed": [
+        "未改动任何其他 up/down 涨跌色用法（涨跌语义正确处不动）",
+        "未改动吉尔 #45 回测相关文件",
+        "未改动 office-mcp/server.js 工具权限或其他行为，未直接修改 state.json",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或无头浏览器截图），未 commit/push。待劳拉 review、跑单测、无头浏览器在 scheme-cn/scheme-intl 主题下核验 ok/warn/error 三态截图，并推分支开 PR 合并。"
+    },
+    {
       "id": "analytics-backtest-integrity",
       "title": "【#45】【批D】回测可信度（审计 B09/I37，未运行 shell）",
       "status": "reviewing",
