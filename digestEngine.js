@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { BUILTIN_STOCKS, STOCK_MAP, normalizeSymbol } = require('./aShareCatalog');
 const { readScreeners, runScreener } = require('./screenerEngine');
+const { recordScreenerRunEvents, getDailySignalEventSummary } = require('./signalEventLog');
 const { getBeijingParts, getMarketSession } = require('./tradingCalendar');
 const { buildLinkageBrief, getMacroState } = require('./macroMonitor');
 const { getTopAiHeadlines, sanitizeHttpUrl } = require('./aihotMonitor');
@@ -333,6 +334,33 @@ function buildAiHeadlinesSectionMarkdown(headlines) {
   return lines.join('\n');
 }
 
+function buildSignalEventsSectionMarkdown(summary) {
+  if (!summary || typeof summary !== 'object') return '';
+  const lines = ['### 🧾 当日信号事件摘要（滚动保留 90 天）'];
+  if (summary.status === 'error') {
+    lines.push(`- 事件日志读取失败：${summary.error || '未知错误'}${summary.quarantinedPath ? `（已隔离至 ${summary.quarantinedPath}）` : ''}`);
+    return lines.join('\n');
+  }
+  if (summary.status === 'empty' || !(summary.hitCount > 0)) {
+    lines.push(`- ${summary.date || '今日'} 暂无落盘信号事件。`);
+    return lines.join('\n');
+  }
+  lines.push(`- **日期**：${summary.date} | **命中记录**：${summary.hitCount} 条（去重 ${summary.uniqueSymbolCount} 只） | **共振标的**：${summary.resonanceCount} 只`);
+  const topSymbols = Array.isArray(summary.topSymbols) ? summary.topSymbols : [];
+  if (topSymbols.length > 0) {
+    lines.push('- **Top 标的（共振置顶）**：');
+    for (const item of topSymbols) {
+      const resTag = item.isResonance ? `🔥 ${item.hitCount}共振` : '单策略';
+      const scrList = Array.isArray(item.matchedScreeners) && item.matchedScreeners.length > 0
+        ? item.matchedScreeners.join(' + ')
+        : '—';
+      const scoreText = Number.isFinite(Number(item.score)) ? `${Number(item.score) >= 0 ? '+' : ''}${item.score}` : '--';
+      lines.push(`  - **[${resTag}] ${item.name} (${item.code})** — 评分 ${scoreText} · ${scrList} · 来源 ${item.source || 'no_data'}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 function buildDigestMarkdown(report) {
   const lines = [];
   lines.push(`# 📊 A股每日市场复盘与选股简报 (${report.date})`);
@@ -442,6 +470,11 @@ function buildDigestMarkdown(report) {
   lines.push('');
 
   lines.push('## 四、自定义选股器今日命中');
+  const eventSummaryMd = buildSignalEventsSectionMarkdown(report.signalEventSummary);
+  if (eventSummaryMd) {
+    lines.push(eventSummaryMd);
+    lines.push('');
+  }
   if (report.screenerResults.length === 0) {
     lines.push('- 暂无启用并加入简报的选股器。');
   } else {
@@ -786,10 +819,50 @@ async function generateDailyDigest(deps, trigger = 'manual') {
 
   // Run enabled screeners included in digest
   const screeners = readScreeners().filter(s => s.enabled && s.includeInDigest);
+  const recordEventsFn = typeof deps?.recordSignalEvents === 'function'
+    ? deps.recordSignalEvents
+    : recordScreenerRunEvents;
+  const getSummaryFn = typeof deps?.getSignalEventSummary === 'function'
+    ? deps.getSignalEventSummary
+    : getDailySignalEventSummary;
+
   const screenerResults = [];
+  let signalEventError = null;
   for (const scr of screeners) {
     const res = await runScreener(scr, { ...deps, portfolio });
     screenerResults.push(res);
+    try {
+      recordEventsFn(res);
+    } catch (err) {
+      console.error('[Digest] Failed to record signal events:', err?.message || err);
+      signalEventError = {
+        status: 'error',
+        date: bj.dateStr,
+        error: err?.message || String(err),
+        dataCorrupt: Boolean(err?.dataCorrupt),
+        quarantinedPath: err?.quarantinedPath || null,
+        latestBackup: err?.latestBackup || null
+      };
+    }
+  }
+
+  let signalEventSummary;
+  if (signalEventError) {
+    signalEventSummary = signalEventError;
+  } else {
+    try {
+      signalEventSummary = getSummaryFn(bj.dateStr);
+    } catch (err) {
+      console.error('[Digest] Failed to read signal event summary:', err?.message || err);
+      signalEventSummary = {
+        status: 'error',
+        date: bj.dateStr,
+        error: err?.message || String(err),
+        dataCorrupt: Boolean(err?.dataCorrupt),
+        quarantinedPath: err?.quarantinedPath || null,
+        latestBackup: err?.latestBackup || null
+      };
+    }
   }
 
   const macroStateProvider = typeof deps?.getMacroState === 'function' ? deps.getMacroState : getMacroState;
@@ -834,7 +907,8 @@ async function generateDailyDigest(deps, trigger = 'manual') {
       holdings: holdingsSummary
     },
     watchlistSignals,
-    screenerResults
+    screenerResults,
+    signalEventSummary
   };
 
   report.markdown = buildDigestMarkdown(report);
@@ -940,5 +1014,6 @@ module.exports = {
   shouldAutoRunDigest,
   buildLinkageSectionMarkdown,
   buildAiHeadlinesSectionMarkdown,
+  buildSignalEventsSectionMarkdown,
   buildDigestMarkdown
 };

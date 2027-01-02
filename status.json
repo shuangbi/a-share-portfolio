@@ -1,18 +1,42 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T15:52:00+08:00",
+  "updated_at": "2027-01-02T16:30:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "【#36】批A-3 宏观16资产日线历史落盘+近60日回补已交付待审查（gemini/monitoring-macro-daily-history）",
-      "bubble": "已交付 #36，等待劳拉实测与审查",
-      "progress_note": "已完成任务 #36【批A-3】宏观16资产日线历史落盘+近60日回补（分支 gemini/monitoring-macro-daily-history，基线 master c37cf87，只积累不展示、未改前端）：新增 macroDailyHistory.js（data/macro-daily-history.json 复用 dataSafety 原子写+滚动备份N=5与损坏隔离；15 DEFAULT_MACRO_ASSETS + VIX 共16资产；A股口径 CN00Y 走 tradingCalendar 非交易日不写，全球资产标注时区/dateBasis 并做周末跳过与假期重复价防护；同 asset+date 去重且真实收盘可覆盖盘中快照并标 overwroteIntraday；启动后8s非阻塞自动缺口检测回补，Yahoo/腾讯/新浪优先、东财 push2his 仅兜底，间隔钳制>=400ms、冷却>=5m，失败不写假数据并标 source:'no_data' 与缺口）；server.js 在 enforceApiAuth 后新增只读 GET /api/macro/daily-history?asset=<id>&days=<n> 并在 server.listen 启动 startMacroDailyHistoryScheduler；新增 tests/macroDailyHistory.test.js（13 个离线 mock/注入用例）。未运行任何 shell 命令、未实测真实回补接口、未 commit/push。",
+      "status": "【#37】策略流水线借鉴（漏斗+因子拆分+事件日志+共振落盘）已交付待审查（gemini/interface-screener-funnel）",
+      "bubble": "已交付 #37，等待劳拉测试、无头浏览器与审查",
+      "progress_note": "已完成任务 #37（分支 gemini/interface-screener-funnel，基线 master bca900b，纯可解释层、不改过滤逻辑/评分权重/不新增推送）：1) screenerEngine.js 返回分阶段 funnel（含 80 只截断披露与剔除原因分布，守恒：剔除+命中+截断=扫描数），前端选股页顶部渲染漏斗条；2) signalEngine.js 新增 FACTOR_GROUPS/groupSignalReasons 汇总至 资金量能/趋势均线/动量RSI/形态位置/其他（含区间截断差额归其他），分组小计和=总分，前端结果行可展开并标「分组为解释用途，非新评分体系」；3) 新增 signalEventLog.js 落盘 data/signal-events.json（滚动 90 天，dataSafety 原子写与损坏隔离），server.js 新增 GET /api/signal-events 与 run 接口接入，前端选股页新增事件日志列表，digestEngine.js 引用当日摘要；4) 多选股器同日同标的 hitCount>=2 标记共振并在日志与 digest 置顶（不新增推送）；5) 新增 tests/screenerFunnel.test.js。未运行任何 shell 命令、未 commit/push。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-screener-funnel",
+      "title": "【#37】策略流水线借鉴：分阶段漏斗+因子分组+90天事件日志+共振落盘（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "interface",
+      "branch": "gemini/interface-screener-funnel",
+      "changes": [
+        "screenerEngine.js：不改变过滤逻辑，新增 ANALYZE_CAP=80、EXCLUSION_REASON_META、classifyQuoteExclusion、classifyTechnicalExclusion；runScreener 返回 funnel（scanned/missingQuotes/quotePassed/analyzed/analyzeCap/truncated/truncatedReason/matched/excludedTotal/conserved/stages/exclusionSummary/exclusionReasons/exclusionCounts），守恒：各阶段剔除+命中+截断=扫描数；结果行透传 factorBreakdown；writeLastScreenerResult 保留 funnel（兼容旧缓存无 funnel）。",
+        "signalEngine.js：不改变评分权重与 reasons 文本，新增 FACTOR_GROUPS/FACTOR_DISCLAIMER/classifyReasonGroup/groupSignalReasons，按 资金量能/趋势均线/动量RSI/形态位置/其他 汇总分值（未归类理由与 -100~100 截断差额均归「其他」不丢分），analyzeShortTermSignals 返回 factorBreakdown（sumCheck=totalScore=score）。",
+        "signalEventLog.js（新增）：data/signal-events.json 落盘（时间/选股器/标的/分数/依据/数据源/factorBreakdown），按 (date,screenerId,symbol) 同日去重防止同策略重跑误标共振，滚动保留 90 天（pruneOldEvents），复用 dataSafety.atomicWriteJson(backup:true,maxBackups:5) 与 readJsonSafe 损坏隔离抛错；annotateResonance 标记多选股器同日同标的 hitCount>=2 共振，sortSignalEvents 按日期降序、同日共振置顶再按 hitCount/score/timestamp 降序；提供 recordScreenerRunEvents/querySignalEvents/getDailySignalEventSummary。",
+        "digestEngine.js：引入 signalEventLog，generateDailyDigest 逐策略调用 recordScreenerRunEvents 并挂载 signalEventSummary（支持 deps.recordSignalEvents/deps.getSignalEventSummary 注入，损坏异常如实写入 status:'error' 不静默吞）；新增并导出 buildSignalEventsSectionMarkdown 置顶展示当日摘要与共振标的，不新增推送。",
+        "server.js：新增只读 GET /api/signal-events（支持 date/days/limit/resonanceOnly，损坏经 sendApiError 透出 500 DATA_FILE_CORRUPT）；POST /api/screeners/:id/run 将 funnel 存入 last-result 并记录信号事件日志（异常不静默吞，附 eventLogError 返回）。",
+        "public/index.html + public/screenerDigest.js + public/styles.css：选股结果顶部新增 #screener-funnel-bar 漏斗条与 80 只截断明示/守恒校验（旧结果无 funnel 优雅隐藏）；结果行新增「因子拆分 ▾」展开行并标注「分组为解释用途，非新评分体系」；选股页底部新增 #signal-events-panel 事件日志列表（最近优先、共振置顶、仅看共振筛选、损坏显式错误横幅、点击开 K 线）；简报第 4 节渲染当日信号事件摘要；全部动态文本经 esc() 转义。",
+        "tests/screenerFunnel.test.js（新增）：node:test + os.tmpdir()/A_SHARE_DATA_DIR 隔离（无网络），覆盖漏斗守恒、80 只截断披露、last-result funnel 兼容、因子分组小计=总分（短K/上涨/下跌/未归类归其他/截断差额）、事件日志落盘与去重、90 天滚动淘汰、损坏隔离抛错、共振标记与日志/digest 置顶排序。"
+      ],
+      "not_changed": [
+        "未修改选股过滤逻辑与条件阈值",
+        "未修改信号评分权重与 reasons 文案",
+        "未新增策略或推送/Webhook 通道",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test、无头浏览器 12 视图截图或真实扫描），未 commit/push。待劳拉运行验收。"
+    },
     {
       "id": "monitoring-macro-daily-history",
       "title": "【#36】【批A-3】宏观16资产日线历史落盘+近60日回补（只积累不展示，未运行 shell/未实测真实回补）",

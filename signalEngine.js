@@ -139,6 +139,83 @@ function detectVolumeBollRisks(bars, boll, rsi6) {
   return { climaxFlags, breakdownFlags, bandWalkDownFlags };
 }
 
+const FACTOR_GROUPS = [
+  { key: 'volume_flow', label: '资金量能' },
+  { key: 'trend_ma', label: '趋势均线' },
+  { key: 'momentum_rsi', label: '动量RSI' },
+  { key: 'pattern_position', label: '形态位置' },
+  { key: 'other', label: '其他' }
+];
+const FACTOR_GROUP_KEY_SET = new Set(FACTOR_GROUPS.map(g => g.key));
+const FACTOR_DISCLAIMER = '分组为解释用途，非新评分体系';
+
+function classifyReasonGroup(reason) {
+  const text = String(reason || '');
+  if (/资金量能|量比|放量拉升|放量下跌|巨量派发|算法吸筹|资金派发|涨停封单|涨停铁板强封|涨停弱封/.test(text)) {
+    return 'volume_flow';
+  }
+  if (/趋势均线|MA\d|均线|Minervini|SEPA|趋势模板/.test(text)) {
+    return 'trend_ma';
+  }
+  if (/动量RSI|RSI|MACD|超卖|超买|高位兑现|高位钝化|动能/.test(text)) {
+    return 'momentum_rsi';
+  }
+  if (/形态位置|布林|BOLL|箱体|达瓦斯|威科夫|LPS|SOW|Spring|Upthrust|下影|冲高回落|三红兵|阳包阴|吞没|VCP|烂板|封板锁仓|支撑|承压|杀跌|破位/.test(text)) {
+    return 'pattern_position';
+  }
+  return 'other';
+}
+
+/**
+ * Group scored reason entries into explainability factor buckets without altering weights.
+ * Guarantees sum(groups.subtotal) === totalScore (unclassified -> 'other', clamp diff -> 'other').
+ */
+function groupSignalReasons(entries, totalScore = null) {
+  const buckets = new Map();
+  for (const g of FACTOR_GROUPS) {
+    buckets.set(g.key, { key: g.key, label: g.label, subtotal: 0, items: [] });
+  }
+
+  let rawSum = 0;
+  for (const entry of (Array.isArray(entries) ? entries : [])) {
+    if (!entry || typeof entry !== 'object') continue;
+    const delta = Number(entry.delta);
+    if (!Number.isFinite(delta) || delta === 0) continue;
+    const roundedDelta = Math.round(delta);
+    const reasonText = String(entry.reason || '未命名依据');
+    const explicitKey = typeof entry.group === 'string' && FACTOR_GROUP_KEY_SET.has(entry.group)
+      ? entry.group
+      : classifyReasonGroup(reasonText);
+    const bucket = buckets.get(explicitKey) || buckets.get('other');
+    bucket.subtotal += roundedDelta;
+    bucket.items.push({ reason: reasonText, delta: roundedDelta });
+    rawSum += roundedDelta;
+  }
+
+  const finalTotal = Number.isFinite(Number(totalScore)) ? Math.round(Number(totalScore)) : rawSum;
+  const clampedDelta = finalTotal - rawSum;
+  if (clampedDelta !== 0) {
+    const otherBucket = buckets.get('other');
+    otherBucket.subtotal += clampedDelta;
+    otherBucket.items.push({
+      reason: '总分区间截断(-100~100)',
+      delta: clampedDelta
+    });
+  }
+
+  const groups = FACTOR_GROUPS.map(g => buckets.get(g.key));
+  const sumCheck = groups.reduce((acc, g) => acc + g.subtotal, 0);
+
+  return {
+    disclaimer: FACTOR_DISCLAIMER,
+    totalScore: finalTotal,
+    rawScore: rawSum,
+    clampedDelta,
+    sumCheck,
+    groups
+  };
+}
+
 function analyzeShortTermSignals(bars, micro = null) {
   if (!bars || bars.length < 26) {
     return {
@@ -146,6 +223,7 @@ function analyzeShortTermSignals(bars, micro = null) {
       action: '观望',
       actionLevel: 'neutral',
       reasons: ['K线数据不足'],
+      factorBreakdown: groupSignalReasons([], 0),
       indicators: {},
       markers: []
     };
@@ -201,6 +279,15 @@ function analyzeShortTermSignals(bars, micro = null) {
   const prev = bars[n - 1];
   let score = 0;
   const reasons = [];
+  const factorEntries = [];
+  const addScore = (delta, group, label, pushReason = false, unshiftReason = false) => {
+    score += delta;
+    factorEntries.push({ group, delta, reason: label });
+    if (pushReason) {
+      if (unshiftReason) reasons.unshift(label);
+      else reasons.push(label);
+    }
+  };
 
   const isLimitUpSealed = last.open === last.close && last.high === last.low && last.close >= prev.close &&
     (ma20[n] === null || last.close >= ma20[n]) &&
@@ -210,17 +297,13 @@ function analyzeShortTermSignals(bars, micro = null) {
   // 1. MA5 / MA10 Cross & Alignment
   if (ma5[n - 1] !== null && ma10[n - 1] !== null) {
     if (ma5[n - 1] <= ma10[n - 1] && ma5[n] > ma10[n]) {
-      score += 32;
-      reasons.push('MA5上穿MA10金叉');
+      addScore(32, 'trend_ma', 'MA5上穿MA10金叉', true);
     } else if (ma5[n - 1] >= ma10[n - 1] && ma5[n] < ma10[n]) {
-      score -= 32;
-      reasons.push('MA5下穿MA10死叉');
+      addScore(-32, 'trend_ma', 'MA5下穿MA10死叉', true);
     } else if (ma5[n] > ma10[n] && ma10[n] > (ma20[n] || 0)) {
-      score += 12;
-      reasons.push('短期均线多头排列');
+      addScore(12, 'trend_ma', '短期均线多头排列', true);
     } else if (ma5[n] < ma10[n] && ma10[n] < (ma20[n] || Infinity)) {
-      score -= 12;
-      reasons.push('短期均线空头压制');
+      addScore(-12, 'trend_ma', '短期均线空头压制', true);
     }
   }
 
@@ -232,27 +315,21 @@ function analyzeShortTermSignals(bars, micro = null) {
   if (curRsi6 !== null) {
     if (curRsi6 <= 20) {
       if (curBandWalkDown) {
-        score -= 10;
-        reasons.push(`RSI6超卖但BOLL开口向下，屏蔽抄底 (${curRsi6})`);
+        addScore(-10, 'momentum_rsi', `RSI6超卖但BOLL开口向下，屏蔽抄底 (${curRsi6})`, true);
       } else if (curRsi14 !== null && curRsi14 >= 50) {
-        score += 32;
-        reasons.push(`超卖反弹 (RSI6=${curRsi6}≤20, RSI14=${curRsi14}≥50)`);
+        addScore(32, 'momentum_rsi', `超卖反弹 (RSI6=${curRsi6}≤20, RSI14=${curRsi14}≥50)`, true);
       } else if (prevRsi6 !== null && curRsi6 > prevRsi6) {
-        score += 24;
-        reasons.push(`超卖拐头反弹 (RSI6=${curRsi6}≤20)`);
+        addScore(24, 'momentum_rsi', `超卖拐头反弹 (RSI6=${curRsi6}≤20)`, true);
       } else {
-        score += 12;
-        reasons.push(`RSI6超卖钝化 (${curRsi6}≤20, 防接飞刀)`);
+        addScore(12, 'momentum_rsi', `RSI6超卖钝化 (${curRsi6}≤20, 防接飞刀)`, true);
       }
     } else if (curRsi6 <= 32 || (prevRsi6 !== null && prevRsi6 <= 32)) {
       const curTrendConstructive = (curRsi14 !== null && curRsi14 >= 50) || (ma10[n] !== null && ma20[n] !== null && ma10[n] > ma20[n]);
       const curPriceStabilized = last.close >= last.open || last.close > prev.close;
       if (!curBandWalkDown && curTrendConstructive && curPriceStabilized && prevRsi6 !== null && curRsi6 > prevRsi6) {
-        score += 26;
-        reasons.push(`强势回踩超卖拐头 (RSI6=${curRsi6}←${prevRsi6}, RSI14=${curRsi14 ?? '--'})`);
+        addScore(26, 'momentum_rsi', `强势回踩超卖拐头 (RSI6=${curRsi6}←${prevRsi6}, RSI14=${curRsi14 ?? '--'})`, true);
       } else if (curRsi6 <= 30) {
-        score += 12;
-        reasons.push(`RSI6偏低 (${curRsi6})`);
+        addScore(12, 'momentum_rsi', `RSI6偏低 (${curRsi6})`, true);
       }
     } else if (curRsi6 >= 80) {
       const curInUptrend = ma5[n] !== null && ma10[n] !== null && ma20[n] !== null && ma5[n] > ma10[n] && ma10[n] > ma20[n] && macd.dif[n] > macd.dea[n] && last.close >= ma5[n];
@@ -267,31 +344,23 @@ function analyzeShortTermSignals(bars, micro = null) {
         const capStr = sealCapPct !== null ? `封流比${sealCapPct}%` : '';
         const metaTxt = [sealStr, ratioStr, capStr].filter(Boolean).join(' · ');
         if (micro?.sealWithdrawing || sealLeakWan >= 2000) {
-          score -= 22;
-          reasons.push(`⚠️ 涨停封单异动(${micro?.sealWithdrawing ? '撤单骤减' : `漏单${sealLeakWan}万`})${metaTxt ? ` · ${metaTxt}` : ''}`);
+          addScore(-22, 'volume_flow', `⚠️ 涨停封单异动(${micro?.sealWithdrawing ? '撤单骤减' : `漏单${sealLeakWan}万`})${metaTxt ? ` · ${metaTxt}` : ''}`, true);
         } else if (openCnt >= 2) {
-          score -= 12;
-          reasons.push(`曾炸板${openCnt}次烂板风险${metaTxt ? ` (${metaTxt})` : ''}`);
+          addScore(-12, 'pattern_position', `曾炸板${openCnt}次烂板风险${metaTxt ? ` (${metaTxt})` : ''}`, true);
         } else if (sealWan >= 10000 || (sealRatio !== null && sealRatio >= 0.5) || (sealCapPct !== null && sealCapPct >= 1.0)) {
-          score += 20;
-          reasons.push(`涨停铁板强封 (${metaTxt || `RSI6=${curRsi6}`})`);
+          addScore(20, 'volume_flow', `涨停铁板强封 (${metaTxt || `RSI6=${curRsi6}`})`, true);
         } else if (sealWan > 0 && sealWan < 2000 && sealRatio !== null && sealRatio < 0.1 && (sealCapPct === null || sealCapPct < 0.3)) {
-          score -= 8;
-          reasons.push(`涨停弱封防炸板 (${metaTxt})`);
+          addScore(-8, 'volume_flow', `涨停弱封防炸板 (${metaTxt})`, true);
         } else {
-          score += 8;
-          reasons.push(`涨停封板锁仓 (${metaTxt || `RSI6=${curRsi6}≥80，多头封死`})`);
+          addScore(8, 'pattern_position', `涨停封板锁仓 (${metaTxt || `RSI6=${curRsi6}≥80，多头封死`})`, true);
         }
       } else if (curInUptrend) {
-        score -= 6;
-        reasons.push(`RSI6高位钝化 (${curRsi6}≥80，多头主升守MA5)`);
+        addScore(-6, 'momentum_rsi', `RSI6高位钝化 (${curRsi6}≥80，多头主升守MA5)`, true);
       } else {
-        score -= 32;
-        reasons.push(`高位兑现 (RSI6=${curRsi6}≥80)`);
+        addScore(-32, 'momentum_rsi', `高位兑现 (RSI6=${curRsi6}≥80)`, true);
       }
     } else if (curRsi6 >= 70) {
-      score -= 10;
-      reasons.push(`RSI6偏高 (${curRsi6})`);
+      addScore(-10, 'momentum_rsi', `RSI6偏高 (${curRsi6})`, true);
     }
   }
 
@@ -306,16 +375,13 @@ function analyzeShortTermSignals(bars, micro = null) {
         : `涨停封板期间漏单成交已达 ${micro.sealLeakWan} 万，留意筹码松动`
     };
   } else if (bandWalkDownFlags[n]) {
-    score -= 25;
-    reasons.unshift('🔴 BOLL开口向下杀跌 (屏蔽RSI抄底)');
+    addScore(-25, 'pattern_position', '🔴 BOLL开口向下杀跌 (屏蔽RSI抄底)', true, true);
     riskAlert = { level: 'danger', label: '🔴 开口杀跌', detail: '跌破BOLL下轨且下轨拐头向下，屏蔽超卖抄底' };
   } else if (breakdownFlags[n]) {
-    score -= 30;
-    reasons.unshift('🟠 巨量后跌破BOLL中轨 (破位确认)');
+    addScore(-30, 'pattern_position', '🟠 巨量后跌破BOLL中轨 (破位确认)', true, true);
     riskAlert = { level: 'warn', label: '🟠 破位确认', detail: '高位巨量后跌破15m BOLL中轨，建议减仓防守' };
   } else if (climaxFlags[n]) {
-    score -= 35;
-    reasons.unshift('🟡 高位巨量派发 (Climax ≥2.5x)');
+    addScore(-35, 'volume_flow', '🟡 高位巨量派发 (Climax ≥2.5x)', true, true);
     riskAlert = { level: 'caution', label: '🟡 巨量派发', detail: '高位放量≥2.5倍且收阴/长上影，警惕派发' };
   } else {
     for (let k = Math.max(20, n - 5); k < n; k++) {
@@ -328,25 +394,21 @@ function analyzeShortTermSignals(bars, micro = null) {
 
   // 3. MACD Momentum
   if (macd.dif[n - 1] <= macd.dea[n - 1] && macd.dif[n] > macd.dea[n]) {
-    score += 25;
-    reasons.push('MACD金叉动能转强');
+    addScore(25, 'momentum_rsi', 'MACD金叉动能转强', true);
   } else if (macd.dif[n - 1] >= macd.dea[n - 1] && macd.dif[n] < macd.dea[n]) {
-    score -= 25;
-    reasons.push('MACD死叉动能转弱');
+    addScore(-25, 'momentum_rsi', 'MACD死叉动能转弱', true);
   } else if (macd.hist[n] > 0 && macd.hist[n] > macd.hist[n - 1]) {
-    score += 8;
+    addScore(8, 'momentum_rsi', 'MACD红柱动能增强', false);
   } else if (macd.hist[n] < 0 && macd.hist[n] < macd.hist[n - 1]) {
-    score -= 8;
+    addScore(-8, 'momentum_rsi', 'MACD绿柱动能减弱', false);
   }
 
   // 4. BOLL Bands
   if (boll.lower[n] !== null && boll.upper[n] !== null) {
     if (last.close <= boll.lower[n] * 1.004) {
-      score += 20;
-      reasons.push('触及布林下轨支撑');
+      addScore(20, 'pattern_position', '触及布林下轨支撑', true);
     } else if (last.close >= boll.upper[n] * 0.996) {
-      score -= 20;
-      reasons.push('触及布林上轨压力');
+      addScore(-20, 'pattern_position', '触及布林上轨压力', true);
     }
   }
 
@@ -356,11 +418,9 @@ function analyzeShortTermSignals(bars, micro = null) {
   const barChangePct = prev.close > 0 ? ((last.close - prev.close) / prev.close) * 100 : 0;
 
   if (volRatio >= 1.5 && barChangePct > 0.6) {
-    score += 18;
-    reasons.push(`放量拉升 (量比 ${volRatio})`);
+    addScore(18, 'volume_flow', `放量拉升 (量比 ${volRatio})`, true);
   } else if (volRatio >= 1.5 && barChangePct < -0.6) {
-    score -= 18;
-    reasons.push(`放量下跌 (量比 ${volRatio})`);
+    addScore(-18, 'volume_flow', `放量下跌 (量比 ${volRatio})`, true);
   }
 
   // 6. Darvas Box (20-bar range) & Wyckoff VSA (LPS / SOW)
@@ -378,17 +438,13 @@ function analyzeShortTermSignals(bars, micro = null) {
 
   const isWyckoffLps = hadSurgeRecently && volRatio <= 0.78 && last.close >= boxLow && last.close >= (ma20[n] || 0) * 0.995;
   if (isWyckoffLps) {
-    score += 22;
-    reasons.push(`威科夫缩量回踩LPS (箱体${boxPos}%)`);
+    addScore(22, 'pattern_position', `威科夫缩量回踩LPS (箱体${boxPos}%)`, true);
   } else if (volRatio >= 1.5 && last.close < boxLow) {
-    score -= 28;
-    reasons.push('放量跌破箱体下沿(SOW)');
+    addScore(-28, 'pattern_position', '放量跌破箱体下沿(SOW)', true);
   } else if (boxPos <= 15) {
-    score += 12;
-    reasons.push(`箱体下沿支撑 (${boxPos}%)`);
+    addScore(12, 'pattern_position', `箱体下沿支撑 (${boxPos}%)`, true);
   } else if (boxPos >= 92 && !isLimitUpSealed) {
-    score -= 12;
-    reasons.push(`箱体上沿承压 (${boxPos}%)`);
+    addScore(-12, 'pattern_position', `箱体上沿承压 (${boxPos}%)`, true);
   }
 
   // 7. Stop-Hunt Spring (长下影扫损收回) / Upthrust (长上影诱多)
@@ -399,21 +455,17 @@ function analyzeShortTermSignals(bars, micro = null) {
 
   const isSpring = lowerShadow > body * 1.8 && last.close > 0 && lowerShadow / last.close >= 0.012 && last.close >= vwapRef * 0.998;
   if (isSpring) {
-    score += 24;
-    reasons.push('下影扫损收回(Spring)');
+    addScore(24, 'pattern_position', '下影扫损收回(Spring)', true);
   } else if (upperShadow > body * 1.8 && last.close > 0 && upperShadow / last.close >= 0.012 && last.close < vwapRef) {
-    score -= 24;
-    reasons.push('冲高回落(Upthrust)');
+    addScore(-24, 'pattern_position', '冲高回落(Upthrust)', true);
   }
 
   // 8. Real-time VWAP & Tick Flow (算法净买度 / 做市商提示)
   if (micro) {
     if (micro.vwapDevPct >= 0.25 && micro.tickFlowRatio >= 0.62) {
-      score += 14;
-      reasons.push(`均价线上方算法吸筹 (流向${Math.round(micro.tickFlowRatio * 100)}%)`);
+      addScore(14, 'volume_flow', `均价线上方算法吸筹 (流向${Math.round(micro.tickFlowRatio * 100)}%)`, true);
     } else if (micro.vwapDevPct <= -0.35 && micro.tickFlowRatio <= 0.38) {
-      score -= 14;
-      reasons.push(`均价线下方资金派发 (流向${Math.round(micro.tickFlowRatio * 100)}%)`);
+      addScore(-14, 'volume_flow', `均价线下方资金派发 (流向${Math.round(micro.tickFlowRatio * 100)}%)`, true);
     }
     if (micro.marketMakerSymmetric) {
       reasons.push('做市商双边对称报价');
@@ -423,35 +475,31 @@ function analyzeShortTermSignals(bars, micro = null) {
   // 9. Three Red Soldiers (三红兵连阳推进形态) & Bullish Engulfing (阳包阴)
   const soldiers = detectThreeRedSoldiers(bars);
   if (soldiers.matched) {
-    score += 24;
-    reasons.push(`三红兵连阳推进 (+${soldiers.gainPct}%)`);
+    addScore(24, 'pattern_position', `三红兵连阳推进 (+${soldiers.gainPct}%)`, true);
   }
   const engulfing = detectBullishEngulfing(bars);
   if (engulfing) {
-    score += 18;
-    reasons.push('阳包阴看涨吞没');
+    addScore(18, 'pattern_position', '阳包阴看涨吞没', true);
   }
 
   // 10. Industry-standard quant detectors (Minervini SEPA, Bollinger Squeeze, Darvas Breakout, MACD Zero Cross)
   const minerviniTrend = detectMinerviniTrend(bars);
   if (minerviniTrend) {
-    score += 20;
-    reasons.push('Minervini趋势模板(SEPA)');
+    addScore(20, 'trend_ma', 'Minervini趋势模板(SEPA)', true);
   }
   const bollingerSqueeze = detectBollingerSqueezeBreakout(bars, boll, volRatio);
   if (bollingerSqueeze) {
-    score += 22;
-    reasons.push('布林收口放量突破(VCP)');
+    addScore(22, 'pattern_position', '布林收口放量突破(VCP)', true);
   }
   const darvasBreakout = last.close > boxHigh && last.close > last.open && volRatio >= 1.5;
   if (darvasBreakout) {
-    score += 22;
-    reasons.push(`达瓦斯箱体放量突破 (量比 ${volRatio})`);
+    addScore(22, 'pattern_position', `达瓦斯箱体放量突破 (量比 ${volRatio})`, true);
   }
   const macdZeroCross = macd.dif[n - 1] <= macd.dea[n - 1] && macd.dif[n] > macd.dea[n] && macd.dif[n] >= -0.05;
   const wyckoffAccumulation = Boolean(isWyckoffLps || isSpring);
 
   score = Math.max(-100, Math.min(100, Math.round(score)));
+  const factorBreakdown = groupSignalReasons(factorEntries, score);
 
   let action = '观望震荡';
   let actionLevel = 'neutral';
@@ -474,6 +522,7 @@ function analyzeShortTermSignals(bars, micro = null) {
     action,
     actionLevel,
     reasons: reasons.length ? reasons : ['多空均衡，暂无明显突破信号'],
+    factorBreakdown,
     indicators: {
       ma5: ma5[n],
       ma10: ma10[n],
@@ -703,6 +752,10 @@ function detectBollingerSqueezeBreakout(bars, boll, volRatio) {
 }
 
 module.exports = {
+  FACTOR_GROUPS,
+  FACTOR_DISCLAIMER,
+  classifyReasonGroup,
+  groupSignalReasons,
   analyzeShortTermSignals,
   detectThreeRedSoldiers,
   detectBullishEngulfing,
