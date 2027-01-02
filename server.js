@@ -1,3 +1,19 @@
+const {
+  ensureProxySupport,
+  getLastProxyStatus,
+  getProxyEnvSummary,
+  getSourceLabel,
+  getSourceEntry,
+  recordSourceSuccess,
+  recordSourceFailure,
+  isSourceCoolingDown,
+  getCooldownRemainingMs,
+  getSourceDiagnostics,
+  summarizeSourceErrors,
+  createHttpError
+} = require('./datasourceDiagnostics');
+if (ensureProxySupport().reexec) return;
+
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -54,6 +70,7 @@ const {
   readDatasourceConfig,
   writeDatasourceConfig,
   sanitizeConfigForClient,
+  getDatasourceConfigIssues,
   checkDatasourceHealth,
   fetchJsonWithTimeout
 } = require('./dataSourceBridge');
@@ -592,13 +609,13 @@ async function fetchFromEastmoney(symbols) {
   const secids = symbols.map(toEastmoneySecid).join(',');
   const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${encodeURIComponent(secids)}&fields=f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://quote.eastmoney.com/' }
     });
-    if (!res.ok) throw new Error(`Eastmoney HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError('Eastmoney', res.status);
     const json = await res.json();
     const diff = json?.data?.diff || [];
     const results = new Map();
@@ -648,13 +665,13 @@ async function fetchFromEastmoney(symbols) {
 async function fetchFromTencent(symbols) {
   const url = `https://qt.gtimg.cn/q=${symbols.join(',')}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://gu.qq.com/' }
     });
-    if (!res.ok) throw new Error(`Tencent HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError('Tencent', res.status);
     const buffer = await res.arrayBuffer();
     const text = new TextDecoder('gbk').decode(buffer);
     const results = new Map();
@@ -735,13 +752,13 @@ async function fetchFromTencent(symbols) {
 async function fetchFromSina(symbols) {
   const url = `https://hq.sinajs.cn/list=${symbols.join(',')}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://finance.sina.com.cn/' }
     });
-    if (!res.ok) throw new Error(`Sina HTTP ${res.status}`);
+    if (!res.ok) throw createHttpError('Sina', res.status);
     const buffer = await res.arrayBuffer();
     const text = new TextDecoder('gbk').decode(buffer);
     const results = new Map();
@@ -791,24 +808,68 @@ async function fetchFromSina(symbols) {
 }
 
 async function fetchLiveQuotesMultiSource(symbols) {
-  if (!symbols.length) return { map: new Map(), source: 'empty' };
+  if (!symbols.length) {
+    return { map: new Map(), source: 'empty', sourceErrors: [], sourceErrorSummary: '' };
+  }
   const providerFns = {
     tencent: fetchFromTencent,
     sina: fetchFromSina,
     eastmoney: fetchFromEastmoney
   };
   const order = readDatasourceConfig().quoteProviderOrder || ['tencent', 'sina', 'eastmoney'];
+  const sourceErrors = [];
   for (const name of order) {
     const fn = providerFns[name];
     if (!fn) continue;
+    const now = Date.now();
+    if (isSourceCoolingDown(name, now)) {
+      const entry = getSourceEntry(name, now);
+      const lastErr = entry?.lastError;
+      sourceErrors.push({
+        name,
+        label: getSourceLabel(name),
+        kind: lastErr?.kind || 'unknown',
+        message: lastErr?.message || '冷却中已跳过',
+        httpStatus: lastErr?.httpStatus ?? null,
+        at: lastErr?.at || null,
+        coolingDown: true,
+        cooldownRemainingMs: getCooldownRemainingMs(name, now)
+      });
+      continue;
+    }
+    const started = Date.now();
     try {
       const map = await fn(symbols);
-      if (map.size > 0) return { map, source: name };
-    } catch {
-      // Try next provider
+      if (map.size > 0) {
+        recordSourceSuccess(name, { latencyMs: Date.now() - started });
+        return { map, source: name, sourceErrors, sourceErrorSummary: '' };
+      }
+      const emptyErr = new Error(`${getSourceLabel(name)}空响应`);
+      emptyErr.kind = 'empty';
+      throw emptyErr;
+    } catch (err) {
+      const recorded = recordSourceFailure(name, err, {
+        latencyMs: Date.now() - started,
+        httpStatus: err?.httpStatus
+      });
+      sourceErrors.push({
+        name,
+        label: getSourceLabel(name),
+        kind: recorded?.kind || 'unknown',
+        message: recorded?.message || '',
+        httpStatus: recorded?.httpStatus ?? null,
+        at: recorded?.at || new Date().toISOString(),
+        coolingDown: isSourceCoolingDown(name),
+        cooldownRemainingMs: getCooldownRemainingMs(name)
+      });
     }
   }
-  return { map: new Map(), source: 'sim' };
+  return {
+    map: new Map(),
+    source: 'sim',
+    sourceErrors,
+    sourceErrorSummary: summarizeSourceErrors(order)
+  };
 }
 
 /**
@@ -1175,6 +1236,26 @@ function readBody(req) {
   });
 }
 
+function buildDatasourceDiagnosticsSnapshot(cfg = null) {
+  const resolvedCfg = cfg || readDatasourceConfig();
+  const proxyStatus = getLastProxyStatus();
+  return {
+    nodeVersion: process.version,
+    platform: process.platform,
+    proxy: {
+      ...getProxyEnvSummary(),
+      applied: Boolean(proxyStatus?.applied),
+      mode: proxyStatus?.mode || 'direct',
+      hint: proxyStatus?.hint || ''
+    },
+    sources: getSourceDiagnostics(),
+    sourceErrorSummary: summarizeSourceErrors(),
+    config: sanitizeConfigForClient(resolvedCfg),
+    configIssues: getDatasourceConfigIssues(resolvedCfg),
+    checkedAt: new Date().toISOString()
+  };
+}
+
 async function handleApi(req, res, parsedUrl) {
   if (!enforceApiAuth(req, res)) return;
   const pathname = parsedUrl.pathname;
@@ -1189,10 +1270,16 @@ async function fetchAllAShareMedian(mode = 'auto') {
   if (cachedAllAMedian.data && (Date.now() - cachedAllAMedian.fetchedAt) < 20000) {
     return cachedAllAMedian.data;
   }
+  if (isSourceCoolingDown('sina_median')) {
+    return cachedAllAMedian.data;
+  }
+  const started = Date.now();
   try {
     const cRes = await fetch('https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount?node=hs_a', {
+      signal: AbortSignal.timeout(5000),
       headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.sina.com.cn/' }
     });
+    if (!cRes.ok) throw createHttpError('新浪中位数', cRes.status);
     const total = Number(await cRes.json());
     if (!Number.isFinite(total) || total < 100) throw new Error('Invalid count');
     const midIdx = Math.floor(total / 2);
@@ -1200,8 +1287,10 @@ async function fetchAllAShareMedian(mode = 'auto') {
     const page = Math.floor(midIdx / pageSize) + 1;
     const offset = midIdx % pageSize;
     const dRes = await fetch(`https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${page}&num=${pageSize}&sort=changepercent&asc=0&node=hs_a`, {
+      signal: AbortSignal.timeout(5000),
       headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://finance.sina.com.cn/' }
     });
+    if (!dRes.ok) throw createHttpError('新浪中位数', dRes.status);
     const rows = await dRes.json();
     const row = Array.isArray(rows) ? rows[offset] : null;
     if (row && row.changepercent !== undefined) {
@@ -1212,10 +1301,17 @@ async function fetchAllAShareMedian(mode = 'auto') {
         source: 'sina'
       };
       cachedAllAMedian = { data: result, fetchedAt: Date.now() };
+      recordSourceSuccess('sina_median', { latencyMs: Date.now() - started });
       return result;
     }
-  } catch {
-    // return cached if available
+    const emptyErr = new Error('新浪中位数空响应');
+    emptyErr.kind = 'empty';
+    throw emptyErr;
+  } catch (err) {
+    recordSourceFailure('sina_median', err, {
+      latencyMs: Date.now() - started,
+      httpStatus: err?.httpStatus
+    });
   }
   return cachedAllAMedian.data;
 }
@@ -1230,16 +1326,27 @@ async function fetchAllAShareMedian(mode = 'auto') {
     const symbols = [...new Set(rawSymbols.map(normalizeSymbol).filter(Boolean))];
 
     if (symbols.length === 0) {
-      return sendJson(res, 200, { quotes: {}, source: 'empty', timestamp: Date.now() });
+      return sendJson(res, 200, {
+        quotes: {},
+        source: 'empty',
+        sourceErrors: [],
+        sourceErrorSummary: '',
+        marketMedianError: '',
+        timestamp: Date.now()
+      });
     }
 
     let quotesMap = new Map();
     let source = 'sim';
+    let sourceErrors = [];
+    let sourceErrorSummary = '';
 
     if (mode !== 'sim') {
       const live = await fetchLiveQuotesMultiSource(symbols);
       quotesMap = live.map;
       source = live.source;
+      sourceErrors = Array.isArray(live.sourceErrors) ? live.sourceErrors : [];
+      sourceErrorSummary = live.sourceErrorSummary || '';
     }
 
     const quotesObj = {};
@@ -1282,11 +1389,15 @@ async function fetchAllAShareMedian(mode = 'auto') {
     const marketMedian = symbols.includes('sh000001')
       ? await fetchAllAShareMedian(mode)
       : null;
+    const marketMedianError = mode !== 'sim' ? summarizeSourceErrors(['sina_median']) : '';
 
     return sendJson(res, 200, {
       quotes: quotesObj,
       marketMedian,
       source,
+      sourceErrors,
+      sourceErrorSummary,
+      marketMedianError,
       timestamp: Date.now()
     });
   }
@@ -1645,9 +1756,16 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
 
   // --- Datasource Config & Health API ---
+  if (pathname === '/api/datasource/diagnostics' && req.method === 'GET') {
+    return sendJson(res, 200, buildDatasourceDiagnosticsSnapshot());
+  }
+
   if (pathname === '/api/datasource/status' && req.method === 'GET') {
     const status = await checkDatasourceHealth();
-    return sendJson(res, 200, status);
+    return sendJson(res, 200, {
+      ...status,
+      diagnostics: buildDatasourceDiagnosticsSnapshot()
+    });
   }
 
   if (pathname === '/api/datasource/config' && req.method === 'PUT') {

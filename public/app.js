@@ -90,7 +90,10 @@ const state = {
     trades: []
   },
   quotes: {},
+  quotesSourceErrorSummary: '',
+  marketMedianError: '',
   macroQuotes: {},
+  macroSourceErrorSummary: '',
   macroFetchedAt: 0,
   indexSparklines: {},
   indexSparkFetchedAt: 0,
@@ -693,6 +696,8 @@ async function fetchQuotes() {
     if (data.marketMedian) {
       state.marketMedian = data.marketMedian;
     }
+    state.quotesSourceErrorSummary = typeof data.sourceErrorSummary === 'string' ? data.sourceErrorSummary.trim() : '';
+    state.marketMedianError = typeof data.marketMedianError === 'string' ? data.marketMedianError.trim() : '';
 
     const feedBadge = document.getElementById('feed-source-badge');
     const sourceLabels = {
@@ -728,11 +733,17 @@ async function fetchQuotes() {
           feedBadge.className = 'badge badge-sim';
         }
       }
+      const medDetail = state.marketMedian?.source
+        ? `中位数:${formatSourceLabel(state.marketMedian.source)}`
+        : (state.marketMedianError ? `中位数异常:${state.marketMedianError}` : '');
+      const quotesDetail = (!state.simMode && data.source === 'sim' && state.quotesSourceErrorSummary)
+        ? state.quotesSourceErrorSummary
+        : medDetail;
       window.__updateFeedHealth?.('quotes', {
         label: 'A股/自选行情',
         source: state.simMode ? 'sim' : data.source,
         level: state.simMode || data.source === 'sim' ? 'error' : 'ok',
-        detail: state.marketMedian?.source ? `中位数:${formatSourceLabel(state.marketMedian.source)}` : ''
+        detail: quotesDetail
       });
     }
 
@@ -747,6 +758,7 @@ async function fetchQuotes() {
         })
         .then(md => {
           if (mSeq !== macroFetchSeq) return;
+          state.macroSourceErrorSummary = typeof md?.sourceErrorSummary === 'string' ? md.sourceErrorSummary.trim() : '';
           if (Array.isArray(md?.quotes)) {
             const map = {};
             for (const mq of md.quotes) map[mq.id] = mq;
@@ -1187,18 +1199,37 @@ function buildIndexSparklineSvg(sparkData, isUp) {
 function renderIndices() {
   const strip = document.getElementById('index-strip');
   const extraStrip = document.getElementById('index-strip-extra');
+  const truncErr = (s, max = 20) => {
+    const clean = String(s || '').trim();
+    if (!clean) return '';
+    const parts = clean.split(' / ').map(p => p.trim()).filter(Boolean);
+    const hasMore = parts.length > 1;
+    const rawFirst = parts[0] || clean;
+    const first = rawFirst.replace(/\s*[(（][^()（）]*[)）]/g, '').trim() || rawFirst;
+    const suffix = hasMore ? ' 等' : '';
+    const budget = Math.max(1, max - suffix.length);
+    if (first.length > budget) {
+      return `${first.slice(0, Math.max(1, budget - 1))}…${suffix}`;
+    }
+    return `${first}${suffix}`;
+  };
+  const quotesErr = state.quotesSourceErrorSummary || '';
+  const medianErr = state.marketMedianError || '';
+  const macroErr = state.macroSourceErrorSummary || '';
   const cards = INDICES.map(sym => {
     const q = state.quotes[sym];
     if (!q || q.source === 'no_data' || !isFiniteNum(q.price)) {
+      const errTitle = quotesErr ? ` title="数据源不可用：${esc(quotesErr)}"` : '';
+      const errLine = quotesErr ? truncErr(quotesErr) : '数据源不可用';
       return `
-        <div class="index-card">
+        <div class="index-card"${errTitle}>
           <div>
             <div class="index-name">${esc(q?.name || sym)}</div>
             <div class="index-code mono">${esc(q?.code || String(sym || '').slice(2))}</div>
           </div>
           <div>
             <div class="index-price mono muted">No Data</div>
-            <div class="index-change mono muted">数据源不可用</div>
+            <div class="index-change mono muted">${esc(errLine)}</div>
           </div>
         </div>
       `;
@@ -1247,15 +1278,17 @@ function renderIndices() {
       </div>
     `);
   } else {
+    const medTitle = medianErr ? ` title="数据源不可用：${esc(medianErr)}"` : '';
+    const medLine = medianErr ? truncErr(medianErr) : '数据源不可用';
     extraCards.push(`
-      <div class="index-card extra-median-card">
+      <div class="index-card extra-median-card"${medTitle}>
         <div>
           <div class="index-name">全A个股中位数</div>
           <div class="index-code">全市场涨跌中位数</div>
         </div>
         <div>
           <div class="index-price mono muted">No Data</div>
-          <div class="index-change mono muted">数据源不可用</div>
+          <div class="index-change mono muted">${esc(medLine)}</div>
         </div>
       </div>
     `);
@@ -1283,15 +1316,17 @@ function renderIndices() {
         </div>
       `);
     } else {
+      const mTitle = macroErr ? ` title="数据源不可用：${esc(macroErr)}"` : '';
+      const mLine = macroErr ? truncErr(macroErr) : '数据源不可用';
       extraCards.push(`
-        <div class="index-card">
+        <div class="index-card"${mTitle}>
           <div>
             <div class="index-name">${esc(label)}</div>
             <div class="index-code mono">${esc(code)}</div>
           </div>
           <div>
             <div class="index-price mono muted">No Data</div>
-            <div class="index-change mono muted">数据源不可用</div>
+            <div class="index-change mono muted">${esc(mLine)}</div>
           </div>
         </div>
       `);
@@ -4703,9 +4738,16 @@ function renderLinkageSignalBar(data) {
   const shownReasons = normalReasons.slice(0, 4);
   const moreCount = Math.max(0, normalReasons.length - shownReasons.length);
 
+  const srcErrSummary = (sentiment === '数据不足' && typeof data.sourceErrorSummary === 'string')
+    ? data.sourceErrorSummary.trim()
+    : '';
+  const srcErrPillHtml = srcErrSummary
+    ? `<span class="linkage-reason-pill linkage-reason-missing" title="${esc(srcErrSummary)}">${esc(srcErrSummary)}</span>`
+    : '';
   const reasonsHtml = shownReasons.map(r =>
     `<span class="linkage-reason-pill">${esc(r)}</span>`
   ).join('') + (moreCount > 0 ? `<span class="linkage-reason-pill muted">+${moreCount}项</span>` : '')
+    + srcErrPillHtml
     + missingReasons.map(r => `<span class="linkage-reason-pill linkage-reason-missing">${esc(r)}</span>`).join('');
 
   const intradayHtml = mode === 'intraday' ? buildIntradayConsistencyHtml(data.assets) : '';
@@ -4713,7 +4755,11 @@ function renderLinkageSignalBar(data) {
   const disclaimerText = typeof data.disclaimer === 'string' && data.disclaimer
     ? data.disclaimer
     : '隔夜信号只解释开盘情绪，不代表全天方向';
-  const tooltip = reasons.length ? reasons.join('；') : disclaimerText;
+  const tooltipParts = [...reasons];
+  if (srcErrSummary && !tooltipParts.some(t => t.includes(srcErrSummary))) {
+    tooltipParts.push(srcErrSummary);
+  }
+  const tooltip = tooltipParts.length ? tooltipParts.join('；') : disclaimerText;
 
   bar.classList.remove('hidden');
   bar.className = `linkage-signal-bar ${sentCls}`;
