@@ -136,6 +136,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     resultsMeta: document.getElementById('screener-results-meta'),
     funnelBar: document.getElementById('screener-funnel-bar'),
     sectorCrowding: document.getElementById('screener-sector-crowding'),
+    mtfMatrix: document.getElementById('screener-mtf-matrix'),
     resultsTbody: document.getElementById('screener-results-tbody'),
     signalEventsMeta: document.getElementById('signal-events-meta'),
     signalEventsError: document.getElementById('signal-events-error'),
@@ -332,6 +333,207 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   let signalEventsResonanceOnly = false;
   let signalEventsReqSeq = 0;
   let factorAttrLoading = false;
+  let mtfTopRows = [];
+  let mtfExpandedSymbol = null;
+  const mtfCache = new Map();
+  let mtfLoadingSymbol = null;
+  let mtfReqSeq = 0;
+  let mtfLastError = null;
+
+  function getMtfHitCount(r) {
+    if (!r) return 0;
+    if (isFiniteNum(r.hitCount)) return Number(r.hitCount);
+    if (Array.isArray(r.matchedScreeners) && r.matchedScreeners.length > 0) return r.matchedScreeners.length;
+    return 1;
+  }
+
+  function pickResonanceTop10(rows) {
+    const dedup = new Map();
+    for (const r of (Array.isArray(rows) ? rows : [])) {
+      if (!r || !r.symbol) continue;
+      const hitCount = getMtfHitCount(r);
+      if (hitCount < 2) continue;
+      const scoreNum = isFiniteNum(r.score) ? Number(r.score) : -Infinity;
+      const prev = dedup.get(r.symbol);
+      if (!prev || hitCount > prev.hitCount || (hitCount === prev.hitCount && scoreNum > prev.scoreNum)) {
+        dedup.set(r.symbol, {
+          symbol: r.symbol,
+          code: r.code || String(r.symbol).slice(2),
+          name: r.name || r.symbol,
+          hitCount,
+          score: isFiniteNum(r.score) ? Number(r.score) : null,
+          scoreNum
+        });
+      }
+    }
+    return [...dedup.values()]
+      .sort((a, b) => (b.hitCount - a.hitCount) || (b.scoreNum - a.scoreNum))
+      .slice(0, 10);
+  }
+
+  function formatMtfSource(source) {
+    if (source === 'local_cache') return '本地缓存';
+    if (source === 'eastmoney') return '东财';
+    if (source === 'tencent') return '腾讯';
+    if (source === 'sina') return '新浪';
+    if (source === 'sim') return '模拟源(已屏蔽)';
+    if (!source || source === 'no_data') return '无数据';
+    return String(source);
+  }
+
+  function renderMtfDetailHtml() {
+    if (!mtfExpandedSymbol) return '';
+    const item = mtfTopRows.find(x => x.symbol === mtfExpandedSymbol);
+    const titleLabel = item ? `${item.name} (${item.code})` : mtfExpandedSymbol;
+
+    if (mtfLoadingSymbol === mtfExpandedSymbol) {
+      return `<div class="mtf-detail"><div class="mtf-status-msg muted">⏳ 正在按需加载 ${esc(titleLabel)} 四周期状态（15分/60分/日线，周线本地聚合）...</div></div>`;
+    }
+    if (mtfLastError && mtfLastError.symbol === mtfExpandedSymbol) {
+      return `<div class="mtf-detail"><div class="mtf-status-msg mtf-error">加载失败（${esc(titleLabel)}）：${esc(mtfLastError.message)}</div></div>`;
+    }
+    const data = mtfCache.get(mtfExpandedSymbol);
+    if (!data) return '';
+
+    const summaryText = data.summary?.summaryText || '暂无四周期汇总';
+    const cacheBadge = data.cached ? '<span class="badge badge-neutral">服务端缓存</span>' : '';
+    const overallNoData = data.status === 'no_data';
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const rowsHtml = rows.map(row => {
+      const srcLabel = formatMtfSource(row.source);
+      const srcClass = row.source === 'local_cache' ? 'mtf-source-cache' : (row.source === 'sim' || row.source === 'no_data' ? 'mtf-source-missing' : 'muted');
+      if (row.status !== 'ok') {
+        const reasonText = row.reason || '数据缺失（数据源不可用）';
+        return `
+          <tr class="mtf-row-nodata">
+            <td class="mtf-tf-cell">${esc(row.label || row.key || '—')}</td>
+            <td colspan="4" class="mtf-nodata-reason"><span class="badge badge-neutral">no_data</span> ${esc(reasonText)}</td>
+            <td class="mono ${srcClass}">${esc(srcLabel)}</td>
+          </tr>
+        `;
+      }
+      const trendCls = row.trend === 'up' ? 'is-up' : (row.trend === 'down' ? 'is-down' : 'is-flat');
+      const rsiText = isFiniteNum(row.rsi6) ? Number(row.rsi6).toFixed(1) : '—';
+      const macdNum = isFiniteNum(row.macdHist) ? Number(row.macdHist) : null;
+      const macdCls = row.macdHistDir === 'positive' ? 'up-text' : (row.macdHistDir === 'negative' ? 'down-text' : 'flat-text');
+      const macdText = macdNum !== null ? `${macdNum > 0 ? '+' : ''}${macdNum.toFixed(4)}` : '—';
+      const tdText = row.tdLabel || '—';
+      const tdCls = row.tdUp > 0 ? 'up-text' : (row.tdDown > 0 ? 'down-text' : 'flat-text');
+      return `
+        <tr>
+          <td class="mtf-tf-cell">${esc(row.label || row.key || '—')}</td>
+          <td><span class="mtf-trend-pill ${trendCls}">${esc(row.trendLabel || '—')}</span></td>
+          <td class="num mono">${esc(rsiText)}</td>
+          <td class="num mono ${macdCls}">${esc(macdText)}</td>
+          <td class="num mono ${tdCls}">${esc(tdText)}</td>
+          <td class="mono ${srcClass}">${esc(srcLabel)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const disclaimer = data.disclaimer || '多周期状态为描述性统计（趋势方向 / RSI6 / MACD 柱 / TD9 计数），非预测或投资推荐，不改变选股权重、评分与排序；周线由日线按 ISO 周（周一为起点）本地聚合；缺失或模拟周期明示 no_data，不以 0 冒充。';
+
+    return `
+      <div class="mtf-detail">
+        <div class="mtf-detail-head">
+          <div class="mtf-summary-line">
+            <strong>${esc(titleLabel)}</strong>
+            <span class="${overallNoData ? 'mtf-error' : ''}">${esc(summaryText)}</span>
+            ${cacheBadge}
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs mtf-collapse-btn">收起</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mtf-table">
+            <thead>
+              <tr>
+                <th>周期</th>
+                <th>趋势方向</th>
+                <th class="num">RSI6</th>
+                <th class="num">MACD柱</th>
+                <th class="num">TD9</th>
+                <th>数据源</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="mtf-disclaimer">${esc(disclaimer)}</div>
+      </div>
+    `;
+  }
+
+  function renderMtfMatrix() {
+    if (!els.mtfMatrix) return;
+    els.mtfMatrix.classList.remove('hidden');
+
+    if (mtfTopRows.length === 0) {
+      els.mtfMatrix.innerHTML = `
+        <div class="mtf-head">
+          <span>📐 多周期共振矩阵 <span class="muted">（15分 / 60分 / 日 / 周 · 按需加载）</span></span>
+        </div>
+        <div class="mtf-empty muted">暂无多策略共振标的（运行「全部已启用选股器」且同股命中 ≥2 个策略后展示 Top10）</div>
+      `;
+      return;
+    }
+
+    const chipsHtml = mtfTopRows.map(item => {
+      const isActive = mtfExpandedSymbol === item.symbol;
+      const isLoading = mtfLoadingSymbol === item.symbol;
+      const scoreText = item.score !== null ? ` · 分${formatSignedScore(item.score)}` : '';
+      return `<button type="button" class="mtf-chip ${isActive ? 'active' : ''}" data-symbol="${esc(item.symbol)}" aria-expanded="${isActive ? 'true' : 'false'}" ${isLoading ? 'disabled' : ''}><span>${esc(item.name)}</span> <span class="mono muted">${esc(item.code)}</span> <span class="mtf-hit-tag mono">🔥${item.hitCount}${esc(scoreText)}</span></button>`;
+    }).join('');
+
+    els.mtfMatrix.innerHTML = `
+      <div class="mtf-head">
+        <span>📐 多周期共振矩阵 <span class="muted">（Top ${mtfTopRows.length} · 点击展开按需加载 15分/60分/日/周，渲染零请求）</span></span>
+      </div>
+      <div class="mtf-chips">${chipsHtml}</div>
+      ${renderMtfDetailHtml()}
+    `;
+  }
+
+  function updateMtfMatrixFromRows(rows) {
+    mtfTopRows = pickResonanceTop10(rows);
+    mtfExpandedSymbol = null;
+    mtfLoadingSymbol = null;
+    mtfLastError = null;
+    mtfReqSeq += 1;
+    renderMtfMatrix();
+  }
+
+  async function toggleMtfMatrixSymbol(symbol) {
+    if (!symbol) return;
+    if (mtfLoadingSymbol === symbol) return;
+    if (mtfExpandedSymbol === symbol) {
+      mtfExpandedSymbol = null;
+      mtfLastError = null;
+      renderMtfMatrix();
+      return;
+    }
+    mtfExpandedSymbol = symbol;
+    mtfLastError = null;
+    if (mtfCache.has(symbol)) {
+      mtfLoadingSymbol = null;
+      renderMtfMatrix();
+      return;
+    }
+    const seq = ++mtfReqSeq;
+    mtfLoadingSymbol = symbol;
+    renderMtfMatrix();
+    try {
+      const data = await api(`/api/stock/multi-timeframe?symbol=${encodeURIComponent(symbol)}`);
+      if (seq !== mtfReqSeq) return;
+      mtfCache.set(symbol, data);
+      mtfLoadingSymbol = null;
+      renderMtfMatrix();
+    } catch (err) {
+      if (seq !== mtfReqSeq) return;
+      mtfLoadingSymbol = null;
+      mtfLastError = { symbol, message: err?.message || '网络请求失败' };
+      renderMtfMatrix();
+    }
+  }
 
   function formatSignedScore(v) {
     if (!isFiniteNum(v)) return '—';
@@ -687,6 +889,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     resultRows = Array.isArray(rows) ? rows : [];
     selectedSectorFilter = null;
     renderSectorCrowding(resultRows);
+    updateMtfMatrixFromRows(resultRows);
     resultPeriod = period;
     resultPage = 1;
     expandedFactorKeys = new Set();
@@ -1642,6 +1845,19 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     resultPage = 1;
     renderSectorCrowding(resultRows);
     renderScreenerResultsPage();
+  });
+
+  els.mtfMatrix?.addEventListener('click', e => {
+    const collapseBtn = e.target.closest('.mtf-collapse-btn');
+    if (collapseBtn) {
+      mtfExpandedSymbol = null;
+      mtfLastError = null;
+      renderMtfMatrix();
+      return;
+    }
+    const chip = e.target.closest('.mtf-chip[data-symbol]');
+    if (!chip || chip.disabled) return;
+    toggleMtfMatrixSymbol(chip.dataset.symbol);
   });
 
   els.btnCloseBacktest?.addEventListener('click', () => {

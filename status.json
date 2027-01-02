@@ -1,18 +1,39 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T17:18:00+08:00",
+  "updated_at": "2027-01-02T17:32:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "已完成 #40 个股 Alpha vs 板块 Beta 拆解 + RS 斜率（未运行 shell，待劳拉验收）",
-      "bubble": "分支 gemini/analytics-alpha-beta-rs 已就绪，未运行 shell，待劳拉验收",
-      "progress_note": "完成 #40（分支 gemini/analytics-alpha-beta-rs，基线 8b05207）：1) 新增 alphaBetaEngine.js（纯函数 computeAlphaBeta/computeRsSlope/enrichAlphaBeta，申万腾讯同源编码对齐、五种 no_data reason、±1.0 描述性标注、双基准沪深300/中证1000 10日 OLS RS 斜率、热力图/指数各取一次、个股并发<=8、不改权重）；2) screenerEngine.js 在排序后、sectorSummary 前接入富集并透传 alphaBetaMeta；3) server.js 在选股 run 与 digest（手动+定时）注入 fetchSectorHeatmap；4) public/index.html + public/screenerDigest.js + public/styles.css 新增「Alpha / RS斜率」列（8→9列，空态/展开行 colspan=9，缺失明示不显示0，表下免责小字，旧结果兼容）；5) 新增 tests/alphaBeta.test.js（node:test，全 mock）。未运行 shell/未 commit/push，待劳拉验收。",
+      "status": "已完成 #43 多周期共振矩阵：15分/60分/日/周（未运行 shell，待劳拉验收）",
+      "bubble": "分支 gemini/interface-multi-timeframe-matrix 已就绪，未运行 shell，待劳拉验收",
+      "progress_note": "完成 #43（分支 gemini/interface-multi-timeframe-matrix，基线 9ca45ed）：1) 新增 multiTimeframeEngine.js（纯函数 computeTimeframeState/aggregateDailyToWeekly/summarizeMatrix/createMatrixCache/buildMultiTimeframeMatrix，导出 MTF_TIMEFRAMES/MTF_DISCLAIMER，只拉 15/60/101 三周期、周线按 ISO 周本地聚合、sim 转 no_data、TTL120s+50只LRU+in-flight去重）；2) server.js 新增 import、单例缓存与 GET /api/stock/multi-timeframe?symbol=；3) public/index.html + public/screenerDigest.js + public/styles.css 新增 #screener-mtf-matrix 共振 Top10 chip 列表，渲染零请求、点击按需展开单只四周期简表、前端 Map 缓存复用；4) 新增 tests/multiTimeframe.test.js（node:test 全 mock）。未运行 shell/未 commit/push，待劳拉验收。",
       "data_source": "共享仓库 status.json",
       "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "interface-multi-timeframe-matrix",
+      "title": "【#43】多周期共振矩阵：15分/60分/日/周（未运行 shell）",
+      "status": "reviewing",
+      "assignee": "gemini",
+      "workstream": "analytics",
+      "branch": "gemini/interface-multi-timeframe-matrix",
+      "changes": [
+        "multiTimeframeEngine.js（新增）：导出 MTF_TIMEFRAMES（15/60/101/weekly，count 120/120/320/320，周线 derivedFrom:'101'）、MTF_DISCLAIMER、computeTimeframeState、aggregateDailyToWeekly、summarizeMatrix、createMatrixCache、buildMultiTimeframeMatrix。有效收盘<26根返回 no_data（剔除畸形 bar 不抛错）；趋势 MA5 vs MA20 + close vs MA20 判定 up/down/flat（未舍入比较，相等归 flat）；RSI6 Wilder 双零50（1位小数）；MACD 柱=(DIF-DEA)*2（4位小数，正负零描述）；TD9 与 chartPro 同口径只报高N/低N；周线按 ISO 周（周一为起点）本地聚合不单独发请求；createMatrixCache 默认 TTL 120s/容量 50 LRU/in-flight 去重；buildMultiTimeframeMatrix 仅拉 15/60/101 三周期、sim 源（含日线 sim 连带周线）转 no_data 明示绝不展示模拟指标、local_cache 保留披露、单周期抛错隔离、未注入 fetchBars 直接 no_data 不联网。",
+        "server.js：引入 createMatrixCache/buildMultiTimeframeMatrix 并建模块级单例缓存 multiTimeframeCache（TTL 120s/50只），在 /api/stock/sector-peers 后新增 GET /api/stock/multi-timeframe?symbol=（normalizeSymbol 校验非法 400，no_data 返回 200 明示），未改动其它路由。",
+        "public/index.html + public/screenerDigest.js + public/styles.css：在 #screener-sector-crowding 后新增 #screener-mtf-matrix 容器；screenerDigest.js 实现共振 Top10（hitCount>=2，hitCount 降序 score 降序）chip 列表（渲染零请求，无共振时明示空态），点击按需 fetch 单只四周期简表（趋势/RSI6/MACD柱/TD9/数据源），同一时刻只展开一只，前端 Map 缓存复用，加载中禁用重复点击，失败/no_data 明示，全部动态文本经 esc()；styles.css 末尾追加最小样式（兼容 scheme-cn/scheme-intl）。",
+        "tests/multiTimeframe.test.js（新增）：node:test + node:assert/strict 全 mock 零网络，覆盖导出常量、上升/下降/横盘与边界、<26 根 no_data、畸形 bar 剔除、TD9 高9/低9/重置/相等清零、周线 ISO 周跨年分组/OHLCV/坏日期剔除、summarizeMatrix 全有效/部分缺失/全缺失、build 仅调 3 次 fetchBars、sim 转 no_data、local_cache 披露、单周期抛错隔离、缓存命中零调用/TTL 过期/LRU 淘汰、in-flight 去重与 deps 缺失。",
+        "status.json：更新吉尔状态并登记 #43。"
+      ],
+      "not_changed": [
+        "未修改 signalEngine.js、strategiesView.js、VWAP/T0 相关、选股权重/评分/排序、告警阈值与其它页面",
+        "未改动 alice 的 #41 或任何他人任务",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或无头浏览器验收），未 commit/push。待劳拉运行验收。"
+    },
     {
       "id": "monitoring-regime-thermometer",
       "title": "【#41】市场环境 Regime 温度计：主升 / 震荡 / 冰点",
