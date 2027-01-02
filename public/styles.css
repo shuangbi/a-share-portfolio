@@ -204,6 +204,19 @@ body {
   color: #fcd34d;
 }
 
+/* Fixed health status text colors (independent of CN/INTL up/down theme) */
+.health-text-ok {
+  color: #10b981;
+}
+
+.health-text-warn {
+  color: #fcd34d;
+}
+
+.health-text-error {
+  color: #ef4444;
+}
+
 .feed-health-popover {
   position: absolute;
   top: calc(100% + 6px);
