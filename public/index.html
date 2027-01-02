@@ -872,6 +872,36 @@
 
           <div id="macro-quotes-grid" class="macro-grid"></div>
 
+          <section id="macro-corr-section" class="corr-section" aria-label="16资产滚动相关矩阵">
+            <div class="corr-head">
+              <div class="corr-title-group">
+                <h3 class="corr-title">📊 16资产滚动相关矩阵</h3>
+                <span class="muted">描述性统计 · 配对完整样本 Pearson r</span>
+              </div>
+              <div class="btn-row corr-controls">
+                <button type="button" class="chip-btn active" data-corr-window="20">20日</button>
+                <button type="button" class="chip-btn" data-corr-window="60">60日</button>
+                <button type="button" id="btn-refresh-corr" class="btn btn-ghost btn-xs">↻ 刷新</button>
+              </div>
+            </div>
+            <div id="corr-meta" class="corr-meta muted mono">正在加载相关矩阵...</div>
+            <div id="corr-error" class="corr-error hidden" role="alert"></div>
+            <div id="corr-empty" class="corr-empty hidden"></div>
+            <div id="corr-matrix-wrap" class="corr-matrix-wrap hidden">
+              <div id="corr-legend" class="corr-legend"></div>
+              <div id="corr-matrix-container" class="corr-table-wrap"></div>
+            </div>
+            <div id="corr-extremes-wrap" class="corr-extremes-wrap hidden">
+              <div class="corr-sub-title">较前窗相关变化标注（Top 10）</div>
+              <div id="corr-extremes-list"></div>
+            </div>
+            <details class="corr-assets-details" id="corr-assets-details">
+              <summary class="corr-assets-summary-toggle">样本数、缺口与排除明细</summary>
+              <div id="corr-assets-summary"></div>
+            </details>
+            <div id="corr-disclaimer" class="corr-disclaimer muted"></div>
+          </section>
+
           <div class="sub-section-title" style="margin-top:16px;justify-content:space-between;">
             <span>🚨 实时异动事件流</span>
             <button id="btn-clear-macro-incidents" class="btn btn-ghost btn-xs">清空记录</button>

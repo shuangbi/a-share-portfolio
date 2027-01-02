@@ -64,6 +64,9 @@ const {
   queryMacroDailyHistory,
   startMacroDailyHistoryScheduler
 } = require('./macroDailyHistory');
+const {
+  queryMacroCorrelation
+} = require('./correlationMatrix');
 const { getEtfIndexVolumeMonitor, getFuturesIntraday } = require('./etfMonitor');
 const { getMarketSession } = require('./tradingCalendar');
 const { getAihotState, pollAihotHotspots, startAihotScheduler } = require('./aihotMonitor');
@@ -2656,6 +2659,17 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const result = queryMacroDailyHistory({
         asset: parsedUrl.searchParams.get('asset'),
         days: parsedUrl.searchParams.get('days')
+      });
+      return sendJson(res, result.statusCode, result.body);
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
+  }
+
+  if (pathname === '/api/macro/correlation' && req.method === 'GET') {
+    try {
+      const result = queryMacroCorrelation({
+        window: parsedUrl.searchParams.get('window')
       });
       return sendJson(res, result.statusCode, result.body);
     } catch (err) {
