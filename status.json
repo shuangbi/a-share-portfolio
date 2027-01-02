@@ -14,6 +14,25 @@
   ],
   "tasks": [
     {
+      "id": "interface-feed-health-popover",
+      "title": "【#44】修复顶栏数据源状态浮层透明看不清（未运行 shell）",
+      "status": "done",
+      "assignee": "alice",
+      "workstream": "interface",
+      "branch": "alice/interface-feed-health-popover",
+      "changes": [
+        "root cause 排查：public/styles.css 中 .topbar 含 backdrop-filter: blur(12px) 但未设 position/z-index，创建了 z=0 层叠上下文，导致子元素 .feed-health-popover（原 z-index:60）被困在 .topbar 内，被 DOM 顺序在后的兄弟信号条/卡片（#holdings-risk-ticker、#linkage-signal-bar、#regime-thermometer-bar、#intraday-micro-bar、main.main-grid 等半透明 rgba 面板）绘制在其上方，形成看似浮层透明、文字重叠的视觉缺陷；同时 server.js 已返回 Cache-Control: no-cache 且无其他 CSS 规则覆盖。",
+        "public/styles.css（唯一代码改动）：① .topbar 补 position:relative; z-index:200; isolation:isolate;，.feed-health-wrap 补 z-index:210;，让顶栏与浮层跳出层叠陷阱高于所有页面信号条/卡片/下拉框（0~80）；② 同步上调 .modal-backdrop(50→300) 与 .toast-container(60→320)，保持弹窗和右上角预警 Toast 仍在顶栏之上，无回归遮挡；③ .feed-health-popover 使用纯实色不透明 background/background-color:#0f172a; opacity:1;（无 rgba、无嵌套 backdrop-filter），z-index:220; isolation:isolate; transform:translateZ(0);，边框加强为 #475569（标题分隔线 #334155、行间分隔线 #1e293b），阴影加强为 0 20px 48px rgba(0,0,0,0.78), 0 4px 14px rgba(0,0,0,0.55)；④ 显式设置 var(--text) 主色与 #94a3b8/#cbd5e1 muted 色，确保深底对比度，保留原状态色；⑤ 宽度加宽至 400px 并加 max-width: calc(100vw - 24px) 与 max-height: min(70vh,480px); overflow-y:auto;，.fh-pop-head 支持 flex-wrap，.fh-pop-item 改 align-items:flex-start，.fh-pop-left 防压缩换行（flex-shrink:0; white-space:nowrap;），.fh-pop-right 允许长错误串（如 DNS/ENOTFOUND）换行不溢出（min-width:0; flex:1 1 auto; overflow-wrap:anywhere; word-break:break-word;）。",
+        "status.json：登记 #44（assignee: alice，status: done），未改动他人任务或 gemini agent 状态。"
+      ],
+      "not_changed": [
+        "未修改 public/app.js、public/index.html（注：排查时顺带发现 renderFeedHealthIndicator 将 lvl==='error' 映射为 down-text、ok 映射为 up-text，在 CN 红涨绿跌主题下颜色与语义相反，按要求本次不动 app.js，仅作后续建议备忘）",
+        "未修改任何数据逻辑、权重、阈值或服务端代码",
+        "未运行任何 shell/terminal 命令、未 commit/push"
+      ],
+      "verification_note": "严格遵守铁律未运行任何 shell/terminal 命令（未执行 npm run check、npm test 或无头浏览器截图），未 commit/push。待劳拉跑测试并无头浏览器打开浮层截图验收。"
+    },
+    {
       "id": "monitoring-intraday-vwap",
       "title": "【#42】日内微观承接：VWAP贴合度+量价异常（未运行 shell）",
       "status": "reviewing",
