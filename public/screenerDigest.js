@@ -499,13 +499,92 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     `;
   }
 
+  const ALPHA_NO_DATA_REASON_LABELS = {
+    stock_change_missing: '个股涨幅缺失',
+    sector_unmapped: '未映射申万行业',
+    sector_source_mismatch: '行业源非申万腾讯（编码不可对齐）',
+    sector_not_found: '行业不在热力图',
+    sector_change_missing: '行业涨幅缺失'
+  };
+
+  function fmtSignedPp(v, digits = 2) {
+    if (!isFiniteNum(v)) return null;
+    const n = Number(v);
+    const clean = n === 0 ? 0 : n;
+    return `${clean >= 0 ? '+' : ''}${clean.toFixed(digits)}pp`;
+  }
+
+  function fmtSignedSlope(v, digits = 3) {
+    if (!isFiniteNum(v)) return null;
+    const n = Number(v);
+    const clean = n === 0 ? 0 : n;
+    return `${clean >= 0 ? '+' : ''}${clean.toFixed(digits)}/日`;
+  }
+
+  function alphaLabelClass(label) {
+    if (label === '领涨') return 'is-lead';
+    if (label === '抗跌') return 'is-resilient';
+    if (label === '跟风（弱于行业）') return 'is-lag';
+    return 'is-sync';
+  }
+
+  function buildAlphaBetaRsCellHtml(row) {
+    const ab = row?.alphaBeta && typeof row.alphaBeta === 'object' ? row.alphaBeta : null;
+    const rs = row?.rs && typeof row.rs === 'object' ? row.rs : null;
+    const csi300 = rs?.benchmarks?.csi300 && typeof rs.benchmarks.csi300 === 'object' ? rs.benchmarks.csi300 : null;
+    const csi1000 = rs?.benchmarks?.csi1000 && typeof rs.benchmarks.csi1000 === 'object' ? rs.benchmarks.csi1000 : null;
+
+    let alphaLineHtml = '<div class="ab-line ab-missing">行业数据缺失</div>';
+    let alphaTip = ab
+      ? `行业Alpha缺失：${ALPHA_NO_DATA_REASON_LABELS[ab.reason] || ab.reason || '无数据'}`
+      : '行业Alpha缺失（旧结果无字段）';
+
+    if (ab && ab.status === 'ok' && isFiniteNum(ab.alphaPct)) {
+      const alphaText = fmtSignedPp(ab.alphaPct, 2);
+      const labelText = ab.label || '同步';
+      const betaVal = isFiniteNum(ab.sectorChangePct) ? ab.sectorChangePct : ab.betaPct;
+      alphaLineHtml = `<div class="ab-line"><span class="mono ${pctClass(ab.alphaPct)}">Alpha ${esc(alphaText)}</span> · <span class="ab-label ${alphaLabelClass(labelText)}">${esc(labelText)}</span></div>`;
+      alphaTip = `行业涨幅(${ab.sectorName || ab.sectorCode || '申万'})：${fmtPct(betaVal)} | Alpha：${alphaText}（${labelText}） | 数据源：${ab.source || '—'}`;
+    }
+
+    let rsLineHtml = '<div class="ab-line ab-missing">RS数据缺失</div>';
+    let csi300Tip = csi300
+      ? `沪深300 RS缺失：${csi300.reason || '无数据'}`
+      : (rs ? `沪深300 RS缺失：${rs.reason || '无数据'}` : '沪深300 RS缺失（旧结果无字段）');
+
+    if (csi300 && csi300.status === 'ok' && isFiniteNum(csi300.rsSlopePctPerDay)) {
+      const slopeText = fmtSignedSlope(csi300.rsSlopePctPerDay, 3);
+      const rs10Text = fmtSignedPp(csi300.rs10Pct, 2) || '—';
+      rsLineHtml = `<div class="ab-line muted">RS斜率 <span class="mono ${pctClass(csi300.rsSlopePctPerDay)}">${esc(slopeText)}</span>（沪深300）</div>`;
+      csi300Tip = `沪深300：RS斜率 ${slopeText} | RS10 ${rs10Text}（${csi300.startDate || '—'}~${csi300.endDate || '—'}）`;
+    }
+
+    let csi1000Tip = csi1000
+      ? `中证1000 RS缺失：${csi1000.reason || '无数据'}`
+      : '中证1000 RS缺失（旧结果无字段）';
+    if (csi1000 && csi1000.status === 'ok' && isFiniteNum(csi1000.rsSlopePctPerDay)) {
+      const slope1000 = fmtSignedSlope(csi1000.rsSlopePctPerDay, 3);
+      const rs10_1000 = fmtSignedPp(csi1000.rs10Pct, 2) || '—';
+      csi1000Tip = `中证1000：RS斜率 ${slope1000} | RS10 ${rs10_1000}（${csi1000.startDate || '—'}~${csi1000.endDate || '—'}）`;
+    }
+
+    const fullTitle = [
+      alphaTip,
+      csi300Tip,
+      csi1000Tip,
+      '口径：仅描述当日及近10日相对位置，非预测或投资推荐'
+    ].join('\n');
+
+    return `<td class="alpha-beta-cell" title="${esc(fullTitle)}">${alphaLineHtml}${rsLineHtml}</td>`;
+  }
+
   function renderScreenerResultsPage() {
     const filteredRows = selectedSectorFilter
       ? (resultRows || []).filter(r => (r.sectorName || '未分类') === selectedSectorFilter)
       : (resultRows || []);
 
     if (!filteredRows || filteredRows.length === 0) {
-      els.resultsTbody.innerHTML = `<tr><td colspan="8" class="empty-state">${selectedSectorFilter ? `「${esc(selectedSectorFilter)}」行业下暂无命中股票` : '未筛选出符合条件的股票'}</td></tr>`;
+      els.resultsTbody.innerHTML = `<tr><td colspan="9" class="empty-state">${selectedSectorFilter ? `「${esc(selectedSectorFilter)}」行业下暂无命中股票` : '未筛选出符合条件的股票'}</td></tr>`;
       els.paginationBar?.classList.add('hidden');
       return;
     }
@@ -559,6 +638,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
           ${r.reasons?.length ? `<div class="muted" style="font-size:11px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(r.reasons.join('；'))}">${esc(r.reasons.slice(0, 2).join(' · '))}</div>` : ''}
         </td>
         <td class="num mono">${r.rsi6 ?? '—'} / ${r.volumeRatio ?? '—'}</td>
+        ${buildAlphaBetaRsCellHtml(r)}
         <td class="actions-col">
           <div class="btn-row">
             <button class="btn btn-ghost btn-xs scr-add-watch" data-symbol="${esc(r.symbol)}" data-name="${esc(r.name)}">+自选</button>
@@ -568,7 +648,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
       </tr>
     `;
       const detailRow = isExpanded
-        ? `<tr class="factor-detail-row"><td colspan="8">${buildFactorBreakdownHtml(r.factorBreakdown)}</td></tr>`
+        ? `<tr class="factor-detail-row"><td colspan="9">${buildFactorBreakdownHtml(r.factorBreakdown)}</td></tr>`
         : '';
       return mainRow + detailRow;
     }).join('');

@@ -2,6 +2,7 @@ const path = require('path');
 const { BUILTIN_STOCKS, normalizeSymbol, getBoardInfo } = require('./aShareCatalog');
 const { detectRecentLimitUp, calcPriceRangePosition } = require('./signalEngine');
 const { resolveStockSector } = require('./sectorEngine');
+const { enrichAlphaBeta, ALPHA_BETA_DISCLAIMER } = require('./alphaBetaEngine');
 const {
   DEFAULT_BACKUP_KEEP,
   resolveDataDir,
@@ -303,6 +304,7 @@ function writeLastScreenerResult(payload) {
     period: String(payload?.period || '101'),
     results: Array.isArray(payload?.results) ? payload.results : [],
     ...(isPlainObject(payload?.funnel) ? { funnel: payload.funnel } : {}),
+    ...(isPlainObject(payload?.alphaBetaMeta) ? { alphaBetaMeta: payload.alphaBetaMeta } : {}),
     savedAt: payload?.savedAt || new Date().toISOString()
   };
   atomicWriteJson(lastResultFile, data, { backup: false });
@@ -667,6 +669,7 @@ async function buildCandidateQuotes(screener, deps) {
 async function runScreener(screener, deps) {
   const {
     fetchKlineBars,
+    fetchSectorHeatmap,
     recordTickAndGetMicrostructure,
     analyzeShortTermSignals
   } = deps;
@@ -929,7 +932,30 @@ async function runScreener(screener, deps) {
     exclusionCounts
   };
 
-  const sectorSummary = buildSectorCrowding(results);
+  let alphaBetaMeta = {
+    sectorSource: null,
+    benchmarkSources: { csi300: null, csi1000: null },
+    disclaimer: ALPHA_BETA_DISCLAIMER
+  };
+  let enrichedResults = results;
+  try {
+    const enriched = await enrichAlphaBeta(results, {
+      fetchSectorHeatmap,
+      fetchKlineBars
+    });
+    if (enriched && Array.isArray(enriched.rows)) {
+      enrichedResults = enriched.rows;
+    }
+    alphaBetaMeta = {
+      sectorSource: enriched?.sectorSource ?? null,
+      benchmarkSources: enriched?.benchmarkSources ?? { csi300: null, csi1000: null },
+      disclaimer: enriched?.disclaimer || ALPHA_BETA_DISCLAIMER
+    };
+  } catch {
+    // Alpha/Beta 与 RS 富集失败不得拖垮选股主流程
+  }
+
+  const sectorSummary = buildSectorCrowding(enrichedResults);
 
   return {
     screenerId: screener.id,
@@ -940,11 +966,12 @@ async function runScreener(screener, deps) {
     source: universeSource,
     scannedCount: candidateQuotes.length,
     missingCount: missingSymbols.length,
-    matchedCount: results.length,
+    matchedCount: enrichedResults.length,
     funnel,
     sectorSummary,
+    alphaBetaMeta,
     runAt: new Date().toISOString(),
-    results
+    results: enrichedResults
   };
 }
 
