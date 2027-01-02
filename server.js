@@ -104,6 +104,154 @@ const PORT = Number(process.env.PORT) || 3456;
 const API_AUTH_TOKEN = String(process.env.API_AUTH_TOKEN || '').trim();
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+function formatBeijingTimestamp(date, includeSeconds = false) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {}),
+    hour12: false
+  }).formatToParts(date);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const hour = map.hour === '24' ? '00' : (map.hour || '00');
+  const base = `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}`;
+  return includeSeconds ? `${base}:${map.second || '00'}` : base;
+}
+
+function readPackageVersion(baseDir = __dirname) {
+  try {
+    const pkgRaw = fs.readFileSync(path.join(baseDir, 'package.json'), 'utf8');
+    const pkg = JSON.parse(pkgRaw);
+    const ver = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+    return ver || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function isValidCommitHash(val) {
+  return typeof val === 'string' && /^[0-9a-f]{7,40}$/i.test(val);
+}
+
+function readGitRefFromDir(dir, ref) {
+  try {
+    const normalizedRef = ref.replace(/\\/g, '/');
+    if (!normalizedRef || normalizedRef.startsWith('/') || normalizedRef.split('/').includes('..')) {
+      return null;
+    }
+    const refPath = path.join(dir, normalizedRef);
+    if (fs.existsSync(refPath) && fs.statSync(refPath).isFile()) {
+      const hash = fs.readFileSync(refPath, 'utf8').trim();
+      if (isValidCommitHash(hash)) return hash.toLowerCase();
+    }
+  } catch {
+    // ignore missing or unreadable ref
+  }
+  return null;
+}
+
+function readGitPackedRef(dir, ref) {
+  try {
+    const packedPath = path.join(dir, 'packed-refs');
+    if (!fs.existsSync(packedPath) || !fs.statSync(packedPath).isFile()) return null;
+    const content = fs.readFileSync(packedPath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+      const parts = line.split(/\s+/);
+      if (parts.length >= 2 && parts[1] === ref && isValidCommitHash(parts[0])) {
+        return parts[0].toLowerCase();
+      }
+    }
+  } catch {
+    // ignore missing or unreadable packed-refs
+  }
+  return null;
+}
+
+function resolveGitCommitShort(baseDir = __dirname) {
+  try {
+    const dotGitPath = path.join(baseDir, '.git');
+    if (!fs.existsSync(dotGitPath)) return null;
+    const stat = fs.statSync(dotGitPath);
+    let gitDir = null;
+    if (stat.isDirectory()) {
+      gitDir = dotGitPath;
+    } else if (stat.isFile()) {
+      const content = fs.readFileSync(dotGitPath, 'utf8');
+      const m = content.match(/^gitdir:\s*(.+)$/m);
+      if (!m) return null;
+      gitDir = path.resolve(baseDir, m[1].trim());
+    }
+    if (!gitDir || !fs.existsSync(gitDir)) return null;
+
+    let commonDir = gitDir;
+    try {
+      const commonDirFile = path.join(gitDir, 'commondir');
+      if (fs.existsSync(commonDirFile) && fs.statSync(commonDirFile).isFile()) {
+        const rel = fs.readFileSync(commonDirFile, 'utf8').trim();
+        if (rel) {
+          const resolvedCommon = path.resolve(gitDir, rel);
+          if (fs.existsSync(resolvedCommon)) commonDir = resolvedCommon;
+        }
+      }
+    } catch {
+      commonDir = gitDir;
+    }
+
+    const headPath = path.join(gitDir, 'HEAD');
+    if (!fs.existsSync(headPath)) return null;
+    const head = fs.readFileSync(headPath, 'utf8').trim();
+    if (!head) return null;
+
+    if (isValidCommitHash(head)) {
+      return head.toLowerCase().slice(0, 7);
+    }
+
+    const refMatch = head.match(/^ref:\s*(.+)$/);
+    if (!refMatch) return null;
+    const ref = refMatch[1].trim();
+
+    const fullHash =
+      readGitRefFromDir(gitDir, ref) ||
+      (commonDir !== gitDir ? readGitRefFromDir(commonDir, ref) : null) ||
+      readGitPackedRef(gitDir, ref) ||
+      (commonDir !== gitDir ? readGitPackedRef(commonDir, ref) : null);
+
+    return fullHash ? fullHash.slice(0, 7) : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildVersionInfo(baseDir = __dirname, now = new Date()) {
+  const version = readPackageVersion(baseDir);
+  const commit = resolveGitCommitShort(baseDir);
+  const startedAt = now.toISOString();
+  let startedDisplay = startedAt.slice(0, 16).replace('T', ' ');
+  try {
+    startedDisplay = formatBeijingTimestamp(now, false);
+  } catch {
+    // fallback to UTC slice above
+  }
+  const label = commit || `v${version}`;
+  return Object.freeze({
+    build: `${label} · ${startedDisplay}`,
+    commit: commit || null,
+    version,
+    startedAt,
+    node: process.version
+  });
+}
+
+const BUILD_INFO = buildVersionInfo();
+
 const WRITE_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 
 function normalizeHostToken(raw) {
@@ -1071,6 +1219,10 @@ async function fetchAllAShareMedian(mode = 'auto') {
   }
   return cachedAllAMedian.data;
 }
+
+  if (pathname === '/api/version' && req.method === 'GET') {
+    return sendJson(res, 200, BUILD_INFO);
+  }
 
   if (pathname === '/api/quotes' && req.method === 'GET') {
     const rawSymbols = (parsedUrl.searchParams.get('symbols') || '').split(',').filter(Boolean);

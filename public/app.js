@@ -4754,6 +4754,68 @@ async function fetchLinkageBrief() {
   }
 }
 
+function formatVersionStartedAt(raw) {
+  if (!raw || typeof raw !== 'string') return '—';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return raw;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).formatToParts(dt);
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const hour = map.hour === '24' ? '00' : (map.hour || '00');
+    return `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}:${map.second || '00'} (UTC+8)`;
+  } catch {
+    return raw;
+  }
+}
+
+async function fetchBuildVersion() {
+  const el = document.getElementById('app-build-version');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/version', { cache: 'no-store' });
+    if (!res.ok) {
+      el.classList.add('hidden');
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object' || typeof data.build !== 'string' || !data.build.trim()) {
+      el.classList.add('hidden');
+      return;
+    }
+    const buildText = data.build.trim();
+    const commitText = typeof data.commit === 'string' && data.commit.trim() ? data.commit.trim() : '无 git（已降级）';
+    const versionText = typeof data.version === 'string' && data.version.trim()
+      ? `v${data.version.trim().replace(/^v/i, '')}`
+      : '—';
+    const startedText = formatVersionStartedAt(data.startedAt);
+    const nodeText = typeof data.node === 'string' && data.node.trim() ? data.node.trim() : '—';
+
+    el.textContent = `build ${buildText}`;
+    el.title = [
+      `构建标识: ${buildText}`,
+      `Commit: ${commitText}`,
+      `Package Version: ${versionText}`,
+      `启动时间: ${startedText}`,
+      `Node 版本: ${nodeText}`
+    ].join('\n');
+    el.classList.remove('hidden');
+  } catch {
+    el.classList.add('hidden');
+  }
+}
+
 async function init() {
   const safeRunModule = (label, fn) => {
     try {
@@ -4765,6 +4827,7 @@ async function init() {
     }
   };
 
+  fetchBuildVersion();
   updateMarketClock();
   setInterval(updateMarketClock, 1000);
   refreshMarketSessionCache().then(() => updateMarketClock());
