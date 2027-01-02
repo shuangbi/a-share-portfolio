@@ -462,10 +462,12 @@ function analyzeShortTermSignals(bars, micro = null) {
 
   // 8. Real-time VWAP & Tick Flow (算法净买度 / 做市商提示)
   if (micro) {
-    if (micro.vwapDevPct >= 0.25 && micro.tickFlowRatio >= 0.62) {
-      addScore(14, 'volume_flow', `均价线上方算法吸筹 (流向${Math.round(micro.tickFlowRatio * 100)}%)`, true);
-    } else if (micro.vwapDevPct <= -0.35 && micro.tickFlowRatio <= 0.38) {
-      addScore(-14, 'volume_flow', `均价线下方资金派发 (流向${Math.round(micro.tickFlowRatio * 100)}%)`, true);
+    if (Number.isFinite(micro.vwapDevPct) && Number.isFinite(micro.tickFlowRatio)) {
+      if (micro.vwapDevPct >= 0.25 && micro.tickFlowRatio >= 0.62) {
+        addScore(14, 'volume_flow', `均价线上方算法吸筹 (流向${Math.round(micro.tickFlowRatio * 100)}%)`, true);
+      } else if (micro.vwapDevPct <= -0.35 && micro.tickFlowRatio <= 0.38) {
+        addScore(-14, 'volume_flow', `均价线下方资金派发 (流向${Math.round(micro.tickFlowRatio * 100)}%)`, true);
+      }
     }
     if (micro.marketMakerSymmetric) {
       reasons.push('做市商双边对称报价');

@@ -36,7 +36,8 @@ const {
 } = require('./screenerEngine');
 const {
   recordScreenerRunEvents,
-  querySignalEvents
+  querySignalEvents,
+  getDailySignalEventSummary
 } = require('./signalEventLog');
 const { buildFactorAttribution } = require('./factorAttribution');
 const { backtestScreener } = require('./backtestEngine');
@@ -120,6 +121,7 @@ function toPinyinInitials(str) {
 }
 const { fetchLimitUpLadder } = require('./limitUpEngine');
 const { buildRegimeThermometer } = require('./regimeEngine');
+const { buildIntradayMicro } = require('./intradayMicroEngine');
 const {
   readStrategyConfig,
   writeStrategyConfig,
@@ -454,10 +456,15 @@ function recordTickAndGetMicrostructure(quote) {
     }
   }
 
-  const vwap = quote.volume > 0 && quote.amount > 0
-    ? Number((quote.amount / (quote.volume * 100)).toFixed(2))
-    : quote.price;
-  const vwapDevPct = vwap > 0 ? Number((((quote.price - vwap) / vwap) * 100).toFixed(2)) : 0;
+  const hasVolAmt = Number.isFinite(Number(quote.volume)) && Number(quote.volume) > 0
+    && Number.isFinite(Number(quote.amount)) && Number(quote.amount) > 0;
+  const vwap = hasVolAmt
+    ? Number((Number(quote.amount) / (Number(quote.volume) * 100)).toFixed(2))
+    : null;
+  const hasPrice = Number.isFinite(Number(quote.price)) && Number(quote.price) > 0;
+  const vwapDevPct = (vwap !== null && vwap > 0 && hasPrice)
+    ? Number((((Number(quote.price) - vwap) / vwap) * 100).toFixed(2))
+    : null;
 
   let upVol = 0;
   let downVol = 0;
@@ -465,7 +472,7 @@ function recordTickAndGetMicrostructure(quote) {
     if (t.dir > 0) upVol += Math.max(1, t.dVol);
     else if (t.dir < 0) downVol += Math.max(1, t.dVol);
   }
-  const tickFlowRatio = (upVol + downVol) > 0 ? Number((upVol / (upVol + downVol)).toFixed(2)) : 0.5;
+  const tickFlowRatio = (upVol + downVol) > 0 ? Number((upVol / (upVol + downVol)).toFixed(2)) : null;
 
   const bid1Vol = quote.bid1Vol || 0;
   const ask1Vol = quote.ask1Vol || 0;
@@ -541,7 +548,9 @@ function recordTickAndGetMicrostructure(quote) {
     firstSealTime: sealState.firstSealTime,
     sealLeakWan: sealState.sealLeakWan,
     sealWithdrawing,
-    orderImbalance: quote.orderImbalance ?? 0,
+    orderImbalance: (quote.orderImbalance !== null && quote.orderImbalance !== undefined && quote.orderImbalance !== '' && Number.isFinite(Number(quote.orderImbalance)))
+      ? Number(quote.orderImbalance)
+      : null,
     marketMakerSymmetric
   };
 }
@@ -2223,6 +2232,52 @@ async function fetchAllAShareMedian(mode = 'auto') {
       const data = await buildRegimeThermometer({
         fetchBreadth: fetchMarketBreadthSnapshot,
         fetchLimitUp: () => fetchLimitUpLadder()
+      });
+      return sendJson(res, 200, data);
+    } catch (err) {
+      return sendApiError(res, err, 500);
+    }
+  }
+
+  if (pathname === '/api/market/intraday-micro' && req.method === 'GET') {
+    try {
+      const data = await buildIntradayMicro({
+        getWatchlist: () => {
+          const pf = readPortfolio();
+          return Array.isArray(pf?.watchlist) ? pf.watchlist : [];
+        },
+        getResonanceTop: () => {
+          const todayStr = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+          }).format(new Date());
+          const summary = getDailySignalEventSummary(todayStr, { topN: 20 });
+          const tops = Array.isArray(summary?.topSymbols) ? summary.topSymbols : [];
+          return tops.filter(item => item && item.isResonance === true);
+        },
+        fetchQuotes: async symbols => {
+          const live = await fetchLiveQuotesMultiSource(symbols);
+          if (live.source === 'sim' || live.source === 'no_data') {
+            return {
+              map: new Map(),
+              source: live.source,
+              sourceErrorSummary: live.sourceErrorSummary || ''
+            };
+          }
+          for (const q of live.map.values()) {
+            if (q && q.source !== 'sim' && q.source !== 'no_data') {
+              q.micro = recordTickAndGetMicrostructure(q);
+            }
+          }
+          return {
+            map: live.map,
+            source: live.source,
+            sourceErrorSummary: live.sourceErrorSummary || ''
+          };
+        },
+        fetchDailyBars: sym => fetchKlineBars(sym, '101', 30)
       });
       return sendJson(res, 200, data);
     } catch (err) {
