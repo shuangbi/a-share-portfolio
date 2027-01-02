@@ -1,6 +1,7 @@
 const path = require('path');
 const { BUILTIN_STOCKS, normalizeSymbol, getBoardInfo } = require('./aShareCatalog');
 const { detectRecentLimitUp, calcPriceRangePosition } = require('./signalEngine');
+const { resolveStockSector } = require('./sectorEngine');
 const {
   DEFAULT_BACKUP_KEEP,
   resolveDataDir,
@@ -847,11 +848,15 @@ async function runScreener(screener, deps) {
       const rowSource = (quote.source && quote.source !== 'sim' && quote.source !== 'no_data')
         ? quote.source
         : ((universeSource && universeSource !== 'sim') ? universeSource : 'no_data');
+      const sectorInfo = resolveStockSector(quote.symbol);
       results.push({
         symbol: quote.symbol,
         code: quote.code,
         name: quote.name,
         board: quote.board,
+        sectorCode: sectorInfo?.sectorCode || null,
+        sectorName: sectorInfo?.sectorName || null,
+        sectorGroup: sectorInfo?.parentGroup || null,
         price: quote.price,
         changePct: quote.changePct,
         amountYi: Number(((quote.amount || 0) / 1e8).toFixed(2)),
@@ -924,6 +929,8 @@ async function runScreener(screener, deps) {
     exclusionCounts
   };
 
+  const sectorSummary = buildSectorCrowding(results);
+
   return {
     screenerId: screener.id,
     screenerName: screener.name,
@@ -935,8 +942,93 @@ async function runScreener(screener, deps) {
     missingCount: missingSymbols.length,
     matchedCount: results.length,
     funnel,
+    sectorSummary,
     runAt: new Date().toISOString(),
     results
+  };
+}
+
+/**
+ * Aggregate matched stocks by Shenwan sector to surface main-line crowding.
+ */
+function buildSectorCrowding(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const groups = new Map();
+
+  for (const r of list) {
+    if (!r) continue;
+    const resolved = r.sectorName ? null : resolveStockSector(r.symbol);
+    const sectorName = r.sectorName || resolved?.sectorName || '未分类';
+    const sectorCode = r.sectorCode || resolved?.sectorCode || null;
+    const parentGroup = r.sectorGroup || resolved?.parentGroup || (sectorName === '未分类' ? '其他' : null);
+
+    if (!groups.has(sectorName)) {
+      groups.set(sectorName, {
+        sectorName,
+        sectorCode,
+        parentGroup,
+        stocks: []
+      });
+    }
+    const g = groups.get(sectorName);
+    const hitCount = Number.isFinite(Number(r.hitCount))
+      ? Number(r.hitCount)
+      : (Array.isArray(r.matchedScreeners) && r.matchedScreeners.length > 0 ? r.matchedScreeners.length : 1);
+    g.stocks.push({
+      symbol: r.symbol,
+      code: r.code || (r.symbol ? String(r.symbol).slice(2) : ''),
+      name: r.name || r.symbol || '—',
+      score: Number.isFinite(Number(r.score)) ? Number(r.score) : null,
+      changePct: Number.isFinite(Number(r.changePct)) ? Number(r.changePct) : null,
+      hitCount
+    });
+  }
+
+  const sectors = [];
+  for (const g of groups.values()) {
+    const stockCount = g.stocks.length;
+    const resonanceCount = g.stocks.filter(s => s.hitCount >= 2).length;
+    const totalHits = g.stocks.reduce((acc, s) => acc + s.hitCount, 0);
+    const scores = g.stocks.map(s => s.score).filter(Number.isFinite);
+    const pcts = g.stocks.map(s => s.changePct).filter(Number.isFinite);
+    const avgScore = scores.length ? Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)) : null;
+    const maxScore = scores.length ? Math.max(...scores) : null;
+    const avgChangePct = pcts.length ? Number((pcts.reduce((a, b) => a + b, 0) / pcts.length).toFixed(2)) : null;
+
+    const topStocks = [...g.stocks]
+      .sort((a, b) => (b.hitCount - a.hitCount)
+        || ((b.score ?? -Infinity) - (a.score ?? -Infinity))
+        || ((b.changePct ?? -Infinity) - (a.changePct ?? -Infinity)))
+      .slice(0, 3);
+
+    sectors.push({
+      sectorName: g.sectorName,
+      sectorCode: g.sectorCode,
+      parentGroup: g.parentGroup,
+      stockCount,
+      resonanceCount,
+      totalHits,
+      avgScore,
+      maxScore,
+      avgChangePct,
+      topStocks
+    });
+  }
+
+  sectors.sort((a, b) => {
+    const aUnclassified = a.sectorName === '未分类' ? 1 : 0;
+    const bUnclassified = b.sectorName === '未分类' ? 1 : 0;
+    if (aUnclassified !== bUnclassified) return aUnclassified - bUnclassified;
+    return (b.resonanceCount - a.resonanceCount)
+      || (b.stockCount - a.stockCount)
+      || ((b.avgScore ?? -Infinity) - (a.avgScore ?? -Infinity))
+      || ((b.avgChangePct ?? -Infinity) - (a.avgChangePct ?? -Infinity));
+  });
+
+  return {
+    totalStocks: list.length,
+    sectorCount: sectors.filter(s => s.sectorName !== '未分类').length,
+    sectors
   };
 }
 
@@ -953,6 +1045,7 @@ module.exports = {
   classifyTechnicalExclusion,
   matchQuoteCriteria,
   matchTechnicalCriteria,
+  buildSectorCrowding,
   runScreener,
   getDefaultScreeners
 };

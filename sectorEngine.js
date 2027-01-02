@@ -7,6 +7,7 @@ const { sessionKeyFor, isSnapshotBaseValid } = require('./tradingCalendar');
 
 const SHENWAN_MAPPING_FILE = path.join(__dirname, 'data', 'shenwan-mapping.json');
 let cachedShenwanMapping = null;
+let cachedStockSectorMap = null;
 let cachedTencentQuotes = { map: null, fetchedAt: 0 };
 
 function loadShenwanSectors() {
@@ -23,6 +24,35 @@ function loadShenwanSectors() {
     // Fallback to built-in catalog
   }
   return SHENWAN_L2_SECTORS;
+}
+
+function getStockSectorMap() {
+  if (cachedStockSectorMap) return cachedStockSectorMap;
+  const sectors = loadShenwanSectors();
+  const map = new Map();
+  for (const sec of sectors) {
+    if (!sec || !sec.name || !Array.isArray(sec.stocks)) continue;
+    const meta = {
+      sectorCode: sec.code || null,
+      sectorName: sec.name,
+      parentGroup: sec.parentGroup || inferParentGroup(sec.code, sec.name) || '其他'
+    };
+    for (const rawSym of sec.stocks) {
+      const symStr = typeof rawSym === 'string' ? rawSym : (rawSym?.symbol || rawSym?.code);
+      const sym = normalizeSymbol(symStr);
+      if (sym && !map.has(sym)) {
+        map.set(sym, meta);
+      }
+    }
+  }
+  cachedStockSectorMap = map;
+  return map;
+}
+
+function resolveStockSector(symbol) {
+  const sym = normalizeSymbol(symbol);
+  if (!sym) return null;
+  return getStockSectorMap().get(sym) || null;
 }
 
 const EM_HEADERS = {
@@ -964,6 +994,8 @@ async function fetchMarketBreadthSnapshot() {
 
 module.exports = {
   loadShenwanSectors,
+  getStockSectorMap,
+  resolveStockSector,
   fetchSectorHeatmap,
   fetchSectorIntraday,
   fetchSectorStocks,

@@ -1,18 +1,26 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T16:30:00+08:00",
+  "updated_at": "2027-01-02T17:04:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "【#37】策略流水线借鉴（漏斗+因子拆分+事件日志+共振落盘）已交付待审查（gemini/interface-screener-funnel）",
-      "bubble": "已交付 #37，等待劳拉测试、无头浏览器与审查",
-      "progress_note": "已完成任务 #37（分支 gemini/interface-screener-funnel，基线 master bca900b，纯可解释层、不改过滤逻辑/评分权重/不新增推送）：1) screenerEngine.js 返回分阶段 funnel（含 80 只截断披露与剔除原因分布，守恒：剔除+命中+截断=扫描数），前端选股页顶部渲染漏斗条；2) signalEngine.js 新增 FACTOR_GROUPS/groupSignalReasons 汇总至 资金量能/趋势均线/动量RSI/形态位置/其他（含区间截断差额归其他），分组小计和=总分，前端结果行可展开并标「分组为解释用途，非新评分体系」；3) 新增 signalEventLog.js 落盘 data/signal-events.json（滚动 90 天，dataSafety 原子写与损坏隔离），server.js 新增 GET /api/signal-events 与 run 接口接入，前端选股页新增事件日志列表，digestEngine.js 引用当日摘要；4) 多选股器同日同标的 hitCount>=2 标记共振并在日志与 digest 置顶（不新增推送）；5) 新增 tests/screenerFunnel.test.js。未运行任何 shell 命令、未 commit/push。",
+      "status": "已完成 P0-1：选股命中按申万行业聚合主线识别（待 Muse Review）",
+      "bubble": "已推送 gemini/analytics-screener-sector-crowding，通过 107 项单测与语法检查",
+      "progress_note": "完成 P0-1（分支 gemini/analytics-screener-sector-crowding）：1) sectorEngine.js 新增 getStockSectorMap/resolveStockSector（兼容 shenwan-mapping.json 对象数组与 shenwanCatalog.js 字符串数组）；2) screenerEngine.js 在 runScreener 结果行附带 sectorCode/sectorName/sectorGroup，新增并导出 buildSectorCrowding 返回 sectorSummary；3) server.js GET /api/screeners/last-result 兼容回填旧缓存行业字段；4) public/index.html + public/screenerDigest.js + public/styles.css 新增「申万行业主线聚合」交互筛选条与表格行业标签；5) 新增 tests/screenerSectorCrowding.test.js。已通过 npm run check (44 文件) 与 npm test (107/107)，待 Muse Review 合入后继续 P0-2。",
       "data_source": "共享仓库 status.json",
-      "mode": "waiting"
+      "mode": "idle"
     }
   ],
   "tasks": [
+    {
+      "id": "analytics-screener-sector-crowding",
+      "title": "P0-1：选股命中结果按申万行业聚合（主线识别与交互筛选）",
+      "status": "doing",
+      "assignee": "muse",
+      "workstream": "analytics",
+      "branch": "gemini/analytics-screener-sector-crowding"
+    },
     {
       "id": "interface-screener-funnel",
       "title": "【#37】策略流水线借鉴：分阶段漏斗+因子分组+90天事件日志+共振落盘（未运行 shell）",

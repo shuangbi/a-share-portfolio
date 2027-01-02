@@ -135,6 +135,7 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     resultsTitle: document.getElementById('screener-results-title'),
     resultsMeta: document.getElementById('screener-results-meta'),
     funnelBar: document.getElementById('screener-funnel-bar'),
+    sectorCrowding: document.getElementById('screener-sector-crowding'),
     resultsTbody: document.getElementById('screener-results-tbody'),
     signalEventsMeta: document.getElementById('signal-events-meta'),
     signalEventsError: document.getElementById('signal-events-error'),
@@ -241,7 +242,87 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   let resultPage = 1;
   let resultPageSize = 10;
   let currentFunnel = null;
+  let selectedSectorFilter = null;
   let expandedFactorKeys = new Set();
+
+  function buildSectorCrowdingClient(rows) {
+    const groups = new Map();
+    for (const r of (Array.isArray(rows) ? rows : [])) {
+      if (!r) continue;
+      const sectorName = r.sectorName || '未分类';
+      if (!groups.has(sectorName)) {
+        groups.set(sectorName, {
+          sectorName,
+          parentGroup: r.sectorGroup || null,
+          stockCount: 0,
+          resonanceCount: 0,
+          scores: [],
+          pcts: []
+        });
+      }
+      const g = groups.get(sectorName);
+      g.stockCount += 1;
+      const hitCount = Number.isFinite(Number(r.hitCount))
+        ? Number(r.hitCount)
+        : (Array.isArray(r.matchedScreeners) && r.matchedScreeners.length > 0 ? r.matchedScreeners.length : 1);
+      if (hitCount >= 2) g.resonanceCount += 1;
+      if (isFiniteNum(r.score)) g.scores.push(Number(r.score));
+      if (isFiniteNum(r.changePct)) g.pcts.push(Number(r.changePct));
+    }
+    const sectors = [...groups.values()].map(g => ({
+      sectorName: g.sectorName,
+      parentGroup: g.parentGroup,
+      stockCount: g.stockCount,
+      resonanceCount: g.resonanceCount,
+      avgScore: g.scores.length ? Number((g.scores.reduce((a, b) => a + b, 0) / g.scores.length).toFixed(1)) : null,
+      avgChangePct: g.pcts.length ? Number((g.pcts.reduce((a, b) => a + b, 0) / g.pcts.length).toFixed(2)) : null
+    }));
+    sectors.sort((a, b) => {
+      const aUn = a.sectorName === '未分类' ? 1 : 0;
+      const bUn = b.sectorName === '未分类' ? 1 : 0;
+      if (aUn !== bUn) return aUn - bUn;
+      return (b.resonanceCount - a.resonanceCount)
+        || (b.stockCount - a.stockCount)
+        || ((b.avgScore ?? -Infinity) - (a.avgScore ?? -Infinity))
+        || ((b.avgChangePct ?? -Infinity) - (a.avgChangePct ?? -Infinity));
+    });
+    return sectors;
+  }
+
+  function renderSectorCrowding(rows) {
+    if (!els.sectorCrowding) return;
+    const list = Array.isArray(rows) ? rows : [];
+    if (list.length === 0) {
+      els.sectorCrowding.classList.add('hidden');
+      els.sectorCrowding.innerHTML = '';
+      return;
+    }
+    const sectors = buildSectorCrowdingClient(list);
+    const classified = sectors.filter(s => s.sectorName !== '未分类');
+    if (classified.length === 0) {
+      els.sectorCrowding.classList.add('hidden');
+      els.sectorCrowding.innerHTML = '';
+      return;
+    }
+    const topLeader = classified[0];
+    const shown = sectors.slice(0, 12);
+    const pillsHtml = shown.map(s => {
+      const isActive = selectedSectorFilter === s.sectorName;
+      const resTag = s.resonanceCount > 0 ? ` <span class="sector-res-mini">🔥${s.resonanceCount}</span>` : '';
+      const scoreTag = s.avgScore !== null ? ` · 均分${s.avgScore >= 0 ? '+' : ''}${s.avgScore}` : '';
+      const pctTag = s.avgChangePct !== null ? ` · <span class="${pctClass(s.avgChangePct)}">${fmtPct(s.avgChangePct)}</span>` : '';
+      return `<button type="button" class="sector-crowding-pill ${isActive ? 'active' : ''}" data-sector="${esc(s.sectorName)}" title="${esc(s.parentGroup ? `${s.parentGroup} · ` : '')}${esc(s.sectorName)}：点击筛选该行业">${esc(s.sectorName)} <strong>${s.stockCount}</strong>${resTag}${scoreTag}${pctTag}</button>`;
+    }).join('');
+    const resetPill = `<button type="button" class="sector-crowding-pill ${!selectedSectorFilter ? 'active' : ''}" data-sector="">全部 (${list.length})</button>`;
+    els.sectorCrowding.innerHTML = `
+      <div class="sector-crowding-head">
+        <span>🧭 申万行业主线聚合 <span class="muted">(${classified.length} 个行业 · 主线领先：${esc(topLeader.sectorName)} ${topLeader.stockCount}只${topLeader.resonanceCount > 0 ? ` / ${topLeader.resonanceCount}共振` : ''})</span></span>
+        ${selectedSectorFilter ? `<span class="muted" style="font-size:11px;">已筛选：${esc(selectedSectorFilter)}</span>` : '<span class="muted" style="font-size:11px;">点击行业标签可筛选下表</span>'}
+      </div>
+      <div class="sector-crowding-pills">${resetPill}${pillsHtml}</div>
+    `;
+    els.sectorCrowding.classList.remove('hidden');
+  }
   let signalEventsResonanceOnly = false;
   let signalEventsReqSeq = 0;
 
@@ -412,19 +493,23 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
   }
 
   function renderScreenerResultsPage() {
-    if (!resultRows || resultRows.length === 0) {
-      els.resultsTbody.innerHTML = '<tr><td colspan="8" class="empty-state">未筛选出符合条件的股票</td></tr>';
+    const filteredRows = selectedSectorFilter
+      ? (resultRows || []).filter(r => (r.sectorName || '未分类') === selectedSectorFilter)
+      : (resultRows || []);
+
+    if (!filteredRows || filteredRows.length === 0) {
+      els.resultsTbody.innerHTML = `<tr><td colspan="8" class="empty-state">${selectedSectorFilter ? `「${esc(selectedSectorFilter)}」行业下暂无命中股票` : '未筛选出符合条件的股票'}</td></tr>`;
       els.paginationBar?.classList.add('hidden');
       return;
     }
 
-    const total = resultRows.length;
+    const total = filteredRows.length;
     const totalPages = Math.max(1, Math.ceil(total / resultPageSize));
     if (resultPage > totalPages) resultPage = totalPages;
     if (resultPage < 1) resultPage = 1;
 
     const startIdx = (resultPage - 1) * resultPageSize;
-    const pageRows = resultRows.slice(startIdx, startIdx + resultPageSize);
+    const pageRows = filteredRows.slice(startIdx, startIdx + resultPageSize);
 
     els.resultsTbody.innerHTML = pageRows.map(r => {
       const hitCount = r.hitCount || (r.matchedScreeners?.length ?? 1);
@@ -450,7 +535,10 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
             <span class="stock-code mono">${esc(r.code || '—')}</span>
           </div>
         </td>
-        <td><span class="badge badge-neutral">${esc(r.board || '—')}</span></td>
+        <td>
+          <span class="badge badge-neutral">${esc(r.board || '—')}</span>
+          ${r.sectorName ? `<span class="scr-tag accent" style="margin-left:4px;">${esc(r.sectorName)}</span>` : ''}
+        </td>
         <td class="num mono ${pctClass(r.changePct)}">${isFiniteNum(r.price) ? `¥${fmtNum(r.price)}` : '—'}</td>
         <td class="num mono ${pctClass(r.changePct)}">${fmtPct(r.changePct)}</td>
         <td class="num mono">${fmtNum(r.amountYi)}</td>
@@ -510,6 +598,8 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     currentFunnel = funnel || null;
     renderFunnelBar(currentFunnel);
     resultRows = Array.isArray(rows) ? rows : [];
+    selectedSectorFilter = null;
+    renderSectorCrowding(resultRows);
     resultPeriod = period;
     resultPage = 1;
     expandedFactorKeys = new Set();
@@ -1286,6 +1376,16 @@ export function initScreenerAndDigest({ showToast, addToWatchlist, openKlineModa
     if (row) {
       openKlineModal(row.dataset.symbol, row.dataset.name, row.dataset.period, getResultNavList());
     }
+  });
+
+  els.sectorCrowding?.addEventListener('click', e => {
+    const pill = e.target.closest('.sector-crowding-pill');
+    if (!pill) return;
+    const sec = pill.dataset.sector || '';
+    selectedSectorFilter = sec ? (selectedSectorFilter === sec ? null : sec) : null;
+    resultPage = 1;
+    renderSectorCrowding(resultRows);
+    renderScreenerResultsPage();
   });
 
   els.btnCloseBacktest?.addEventListener('click', () => {
