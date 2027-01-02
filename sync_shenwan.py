@@ -7,6 +7,7 @@ to data/shenwan-mapping.json.
 
 import json
 import os
+import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -42,16 +43,30 @@ SPECIAL_L2_TO_L1 = {
 
 
 def to_market_symbol(code: str) -> str:
-    c = str(code).strip()
-    if len(c) != 6 or not c.isdigit():
+    if not isinstance(code, str):
         return ""
-    if c.startswith(("6", "9")):
-        return f"sh{c}"
-    if c.startswith(("0", "3", "2")):
-        return f"sz{c}"
-    if c.startswith(("4", "8", "92")):
-        return f"bj{c}"
-    return f"sz{c}"
+    clean = code.strip().lower()
+    if not clean:
+        return ""
+    explicit_market = None
+    suffix_match = re.search(r"\.(sh|sz|bj)\Z", clean)
+    if suffix_match:
+        explicit_market = suffix_match.group(1)
+        clean = clean[:suffix_match.start()]
+    prefix_match = re.fullmatch(r"(sh|sz|bj)([0-9]{6})", clean)
+    if prefix_match:
+        return f"{explicit_market or prefix_match.group(1)}{prefix_match.group(2)}"
+    if not re.fullmatch(r"[0-9]{6}", clean):
+        return ""
+    if explicit_market:
+        return f"{explicit_market}{clean}"
+    if clean.startswith(("92", "8", "4")):
+        return f"bj{clean}"
+    if clean.startswith(("6", "9")):
+        return f"sh{clean}"
+    if clean.startswith(("0", "3", "2")):
+        return f"sz{clean}"
+    return f"sh{clean}"
 
 
 def fetch_l2_components(row_dict):

@@ -67,26 +67,36 @@ const STOCK_MAP = new Map(BUILTIN_STOCKS.map(s => [s.symbol, s]));
 
 /**
  * Normalize raw A-share code or symbol (e.g., "600519", "SH600519", "300750.SZ")
- * into standard prefix format ("sh600519", "sz300750", "bj830799").
+ * into standard prefix format ("sh600519", "sz300750", "bj830799", "bj920001").
+ * Explicit suffixes (.SH/.SZ/.BJ) take priority over prefix-based inference.
  */
 function normalizeSymbol(raw) {
   if (!raw || typeof raw !== 'string') return null;
   let clean = raw.trim().toLowerCase();
-  clean = clean.replace(/\.(sh|sz|bj)$/i, (_, m) => '');
-  if (/^(sh|sz|bj)\d{6}$/.test(clean)) {
-    return clean;
+  let explicitMarket = null;
+  const suffixMatch = clean.match(/\.(sh|sz|bj)$/);
+  if (suffixMatch) {
+    explicitMarket = suffixMatch[1];
+    clean = clean.slice(0, -suffixMatch[0].length);
+  }
+  const prefixMatch = clean.match(/^(sh|sz|bj)(\d{6})$/);
+  if (prefixMatch) {
+    return `${explicitMarket || prefixMatch[1]}${prefixMatch[2]}`;
   }
   const match = clean.match(/(\d{6})/);
   if (!match) return null;
   const code = match[1];
+  if (explicitMarket) {
+    return `${explicitMarket}${code}`;
+  }
+  if (code.startsWith('92') || code.startsWith('8') || code.startsWith('4')) {
+    return `bj${code}`;
+  }
   if (code.startsWith('6') || code.startsWith('9')) {
     return `sh${code}`;
   }
   if (code.startsWith('0') || code.startsWith('3') || code.startsWith('2')) {
     return `sz${code}`;
-  }
-  if (code.startsWith('8') || code.startsWith('4') || code.startsWith('92')) {
-    return `bj${code}`;
   }
   return `sh${code}`;
 }
@@ -95,12 +105,19 @@ function normalizeSymbol(raw) {
  * Determine A-share board and daily price limit percentage from symbol.
  */
 function getBoardInfo(symbol) {
-  const known = STOCK_MAP.get(symbol);
+  if (!symbol || typeof symbol !== 'string') {
+    return { board: '未知', limitPct: null, isIndex: false };
+  }
+  const normalized = normalizeSymbol(symbol);
+  if (!normalized) {
+    return { board: '未知', limitPct: null, isIndex: false };
+  }
+  const known = STOCK_MAP.get(normalized);
   if (known) {
     return { board: known.board, limitPct: known.limitPct, isIndex: Boolean(known.isIndex) };
   }
-  const code = symbol.slice(2);
-  if (symbol.startsWith('sh')) {
+  const code = normalized.slice(2);
+  if (normalized.startsWith('sh')) {
     if (code === '000001' || code === '000688' || code === '000300' || code === '000016') {
       return { board: '指数', limitPct: 0, isIndex: true };
     }
@@ -109,7 +126,7 @@ function getBoardInfo(symbol) {
     }
     return { board: '沪市主板', limitPct: 10, isIndex: false };
   }
-  if (symbol.startsWith('sz')) {
+  if (normalized.startsWith('sz')) {
     if (code.startsWith('399')) {
       return { board: '指数', limitPct: 0, isIndex: true };
     }
@@ -118,7 +135,7 @@ function getBoardInfo(symbol) {
     }
     return { board: '深市主板', limitPct: 10, isIndex: false };
   }
-  if (symbol.startsWith('bj')) {
+  if (normalized.startsWith('bj')) {
     return { board: '北交所', limitPct: 30, isIndex: false };
   }
   return { board: 'A股', limitPct: 10, isIndex: false };

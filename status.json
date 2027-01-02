@@ -1,18 +1,95 @@
 {
   "version": 1,
-  "updated_at": "2027-01-01T15:35:00+08:00",
+  "updated_at": "2027-01-02T08:36:00+08:00",
   "source": "gemini（共享仓库）",
   "agents": [
     {
       "id": "gemini",
-      "status": "组合风险分析已交付待审查（gemini/analytics-portfolio-risk）",
-      "bubble": "风险分析已交付待审查",
-      "progress_note": "已完成任务 #15 gemini/analytics-portfolio-risk（艾达任务单）：新增 portfolioRiskEngine.js 与 public/portfolioRisk.js，在 server.js 新增只读接口 GET /api/portfolio/risk，在 public/index.html 持仓页新增风险分析面板，在 public/styles.css 沿用现有变量补充最小样式，在 public/app.js 完成挂载与隐私显隐同步。1）集中度 Top1/3/5 占比 + HHI（0-10000 市值权重，无行情/sim/no_data 按成本回退并标注，无行情且无成本排除分母）；2）行业暴露复用已有申万一/二级映射聚合，无映射归未分类并标注；3）最大回撤读取 data/reports/*.json 历史简报总资产序列（过滤 no_data/sim/partial 防假回撤），有效点少于 2 个明确返回 status:'no_data' 且所有指标为 null 不编造。未改任何既有接口形状、未运行 shell 命令、未 commit/push，已在 status.json 记录构造手算用例期望，待劳拉审查与实测。",
+      "status": "北交所代码规范化已交付待审查（gemini/general-symbol-normalize）",
+      "bubble": "B08 已交付待劳拉审查与实测",
+      "progress_note": "已完成看板任务 #18 gemini/general-symbol-normalize（B08）：1）aShareCatalog.js normalizeSymbol 先提取并保留显式后缀(.sh/.sz/.bj)且优先于前缀推断，同时保持前缀形式与从字符串提取任意6位数字的宽松行为；调整代码前缀判断顺序，将 92/8/4→bj 置于 6/9→sh 之前，修复 920xxx 被误判为 sh；2）aShareCatalog.js getBoardInfo 增加非字符串/空串/无效代码校验，返回 { board: '未知', limitPct: null, isIndex: false } 不抛错，并经 normalizeSymbol 规范化后查表与判定北交所 30% 涨跌停；3）sync_shenwan.py to_market_symbol 同步增加类型校验、显式后缀(.sh/.sz/.bj)优先、前缀保持与 92/8/4→bj 优先顺序，并与 JS 兜底(sh)对齐。未改申万映射数据、未扩展 ST/新股/基金涨跌停规则、未改其他引擎调用方、未运行任何 shell 命令、未 commit/push，待劳拉审查与实测。",
       "data_source": "共享仓库 status.json",
       "mode": "waiting"
     }
   ],
   "tasks": [
+    {
+      "id": "general-symbol-normalize",
+      "title": "【周末小单1】B08 北交所代码规范化：920xxx→bj、显式后缀(.BJ/.SH/.SZ)优先、getBoardInfo 非法入参校验、sync_shenwan.py 同口径同步（未运行 shell，待劳拉审查与实测）",
+      "status": "doing",
+      "assignee": "gemini",
+      "workstream": "general",
+      "branch": "gemini/general-symbol-normalize",
+      "changes": [
+        "aShareCatalog.js：normalizeSymbol 改为先解析并保存末尾显式后缀(.sh/.sz/.bj)，匹配 /^(sh|sz|bj)(\\d{6})$/ 时显式后缀优先于已有前缀；保留从字符串提取任意6位数字的宽松行为，若存在显式后缀则直接返回 `${explicitMarket}${code}`；调整前缀推断顺序为 92/8/4→bj 先于 6/9→sh、0/3/2→sz、兜底 sh。",
+        "aShareCatalog.js：getBoardInfo 增加入参类型与有效性校验（非字符串/空串/无法规范化返回 { board: '未知', limitPct: null, isIndex: false } 不抛错），其余经 normalizeSymbol 规范化后查 STOCK_MAP 与前缀判定（北交所 30%）。",
+        "sync_shenwan.py：引入 re 模块，to_market_symbol 同步修复：非 str 或空串返回 ''；先提取末尾显式后缀(.sh/.sz/.bj)且优先于前缀；支持 (sh|sz|bj)+6位ASCII数字前缀形式保持；严格6位ASCII数字判断；前缀推断顺序改为 92/8/4→bj 先于 6/9→sh、0/3/2→sz、兜底 sh（与 JS 口径一致）。"
+      ],
+      "not_changed": [
+        "未修改 data/shenwan-mapping.json 或其他申万映射数据内容",
+        "未扩展 ST/新股/基金涨跌停规则",
+        "未修改其他引擎调用方",
+        "未收紧 normalizeSymbol 从字符串提取任意6位数字的宽松行为",
+        "未运行任何 shell 命令、未 commit/push"
+      ],
+      "test_cases": [
+        {
+          "name": "用例1：北交所 920xxx 规范化与涨跌停 30%",
+          "input": "JS normalizeSymbol('920001') / getBoardInfo('bj920001') / getBoardInfo('920001')；Py to_market_symbol('920001')",
+          "expected": "JS: 'bj920001'；getBoardInfo 均为 { board: '北交所', limitPct: 30, isIndex: false }；Py: 'bj920001'",
+          "executed": false
+        },
+        {
+          "name": "用例2：北交所存量 83/43 号段",
+          "input": "'830799', '430047'",
+          "expected": "JS: 'bj830799', 'bj430047'；Py: 'bj830799', 'bj430047'",
+          "executed": false
+        },
+        {
+          "name": "用例3：沪深原有代码回归",
+          "input": "'600519', '000001', '300750', '688981', '900901', '200002'",
+          "expected": "JS: 'sh600519', 'sz000001', 'sz300750', 'sh688981', 'sh900901', 'sz200002'；Py 同值；getBoardInfo('sh000001') 仍为指数/0%",
+          "executed": false
+        },
+        {
+          "name": "用例4：显式后缀常规映射",
+          "input": "'600519.SH', '000001.SZ', '920001.BJ'",
+          "expected": "JS 与 Py 均返回 'sh600519', 'sz000001', 'bj920001'",
+          "executed": false
+        },
+        {
+          "name": "用例5：显式后缀优先于前缀推断（含冲突前缀）",
+          "input": "'600519.BJ', '920001.SH', '000001.SH', 'SH600519.BJ'",
+          "expected": "JS 与 Py 均返回 'bj600519', 'sh920001', 'sh000001', 'bj600519'；getBoardInfo('600519.BJ') 为北交所/30%",
+          "executed": false
+        },
+        {
+          "name": "用例6：前缀形式保持",
+          "input": "'SH600519', 'BJ920001', 'SZ000001'",
+          "expected": "JS 与 Py 均返回 'sh600519', 'bj920001', 'sz000001'",
+          "executed": false
+        },
+        {
+          "name": "用例7：宽松提取行为回归（仅 JS）",
+          "input": "'贵州茅台 600519', ' 920001 ', '贵州茅台 600519.BJ'",
+          "expected": "JS 返回 'sh600519', 'bj920001', 'bj600519'（不破坏现有带名称/空格调用）",
+          "executed": false
+        },
+        {
+          "name": "用例8：非法入参不抛错（normalizeSymbol / to_market_symbol）",
+          "input": "JS: null, undefined, 600519, 920001, '', '   ', 'abcdef'；Py: None, 600519, 920001, '', '   ', 'abcdef'",
+          "expected": "JS 全部返回 null 不抛错；Py 全部返回 '' 不抛错",
+          "executed": false
+        },
+        {
+          "name": "用例9：getBoardInfo 非法入参不抛错返回明确无效结果",
+          "input": "null, undefined, 600519, 920001, '', '   ', 'abcdef'",
+          "expected": "全部不抛错，返回 { board: '未知', limitPct: null, isIndex: false }",
+          "executed": false
+        }
+      ],
+      "verification_note": "严格遵守禁令未运行任何 shell 命令（未执行 node/python 语法检查或单元测试），未 commit/push，待劳拉审查与实测。"
+    },
     {
       "id": "analytics-portfolio-risk",
       "title": "【Ada提议】组合风险分析：持仓页集中度(Top1/3/5+HHI)、申万行业暴露(未分类标注)与历史简报最大回撤(不足明确no_data)（未运行 shell，待劳拉审查与实测）",
